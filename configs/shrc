@@ -52,14 +52,13 @@ PS1="\u@\h:\w \\$ "
 # CDPATH=:$HOME
 
 # point the stable symlink at this SSH session's agent only when the current
-# target is dead: a short-lived session (ssh host cmd, scp) must not take it
-# over, or the link dangles as soon as that session ends
+# target is unusable (dead, or alive with no keys, such as a local empty
+# ssh-agent) and this session's agent holds keys: a short-lived session must
+# not take over a working link, or it dangles as soon as that session ends
 # (ssh-add -l exits 0 with keys, 1 when empty, 2 when unreachable)
 if [ -n "$SSH_AUTH_SOCK" ] && [ "$SSH_AUTH_SOCK" != "$HOME/.ssh/agent.sock" ]; then
-    SSH_AUTH_SOCK="$HOME/.ssh/agent.sock" ssh-add -l >/dev/null 2>&1
-    if [ $? -eq 2 ]; then
-        ssh-add -l >/dev/null 2>&1
-        [ $? -ne 2 ] && ln -sfh "$SSH_AUTH_SOCK" "$HOME/.ssh/agent.sock"
+    if ! SSH_AUTH_SOCK="$HOME/.ssh/agent.sock" ssh-add -l >/dev/null 2>&1; then
+        ssh-add -l >/dev/null 2>&1 && ln -sfh "$SSH_AUTH_SOCK" "$HOME/.ssh/agent.sock"
     fi
 fi
 # always tell child processes (tmux, its shells) to use the stable path
