@@ -206,6 +206,16 @@ wine-proton port (`files/patch-dlls_wineoss.drv_oss.c`, PORTREVISION 6).
 [../wine-game.sh](../wine-game.sh) then points Wine's default output at
 `/dev/dsp` when a streaming server sets `AUDIODEV`.
 
+The port patch is not upstream. On 2026-11-29 the update to wine-proton
+11.0.3 from the builder (bigone, `builder-default`) replaced the patched
+package and the games were silent again. The hunk was merged into the
+existing `patch-dlls_wineoss.drv_oss.c` of bigone's `default` ports tree
+(PORTREVISION 1, `wine-proton-11.0.3_1`); check it is still there after
+each wine-proton update. Symptom in a `WINEDEBUG=+oss,+mmdevapi` trace:
+`Unable to find device L"{0.0.0.00000000}.{...}"` followed by
+`oss_create_stream devnode: /dev/dsp0`; `fstat | grep dsp` shows the game
+writing to `dsp0` instead of `dsp`.
+
 ## Recommended settings
 
 Streaming host (framework), in `/etc/rc.conf`:
