@@ -146,6 +146,46 @@ Fixes:
   without starving programs that do not ask for a size. Not checked in
   the virtual_oss source yet.
 
+`-s 20ms` is not enough for every game. Sirens Well (UE 5.5) under
+wine-proton 11.0.3 still crackled with it: 10 s from `/dev/dsp.loop` had
+93 silent runs, each exactly 20 ms (one whole block), at irregular
+times, no clipping (peak -12 dBFS), with the CPU mostly idle.
+
+A larger block is not the fix: with `-s 25ms` or `-s 40ms` the game went
+completely silent. ktrace showed Wine calling `SNDCTL_DSP_GETOSPACE` 100
+times a second and almost never writing. DTrace on the returned
+`audio_buf_info` at `-s 25ms` (stream at 44.1 kHz, 8 bytes per frame):
+fragsize 8816 bytes (1102 frames), fragstotal 2, free space stuck at
+8968 bytes, so 1083 frames queued, just under one block, which
+virtual_oss does not consume. The game's mmdevapi buffer is 1323 frames
+(30 ms) and it adds 441 frames (10 ms) at a time: with 1083 frames
+held, only 240 are free, so it cannot add a step either. Deadlock.
+
+The block must therefore be at most the application buffer minus one
+application step, 2 x 10 ms here. At exactly 20 ms there is sound but
+no slack (the gaps above). Smaller is not better either: `-s 15ms` gave
+258 silent runs of 15 ms in 10 s, at a regular rhythm. More fragments
+per client would not help, since what Wine has queued (`held_frames`)
+can never exceed the application's own buffer.
+
+Fix on the game side: an Unreal Engine game's audio buffer is set by
+the user config, in the prefix at
+`users/steamuser/AppData/Local/<Game>/Saved/Config/Windows/Engine.ini`:
+
+```ini
+[/Script/WindowsTargetPlatform.WindowsTargetSettings]
+AudioCallbackBufferFrameSize=2048
+AudioNumBuffersToEnqueue=4
+```
+
+With it and `-s 20ms` unchanged, 10 s from `/dev/dsp.loop` had one
+silent run of 1 ms or more (93 before), and the sound was clean.
+
+Root cause and fix in virtual_oss itself: a client short of one block
+got a whole block of silence and its samples stayed unread, see
+[virtual_oss_partial_read.md](virtual_oss_partial_read.md). With that
+patch the game is clean at `-s 20ms` without the `Engine.ini` change.
+
 Not chosen: making Wine request its buffer with `SNDCTL_DSP_SETFRAGMENT`.
 Wine's assumption holds on kernel devices; the problem is virtual_oss's
 small default, which any program that relies on the default would hit.

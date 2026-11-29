@@ -1,0 +1,46 @@
+From cf591c680ce8dc113857f1fa91cffc91413b94f0 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Olivier=20Cochard-Labb=C3=A9?= <olivier@cochard.me>
+Date: Sun, 29 Nov 2026 12:20:35 +0100
+Subject: [PATCH] virtual_oss: Play a partial block instead of silence
+
+vring_read_linear() returns nothing unless a whole mixing block is
+queued.  A client that is short of one block then gets a block of
+silence, and the samples it did queue stay in the ring.  The free
+space reported by SNDCTL_DSP_GETOSPACE does not grow, so a client
+that waits for room before writing more, as Wine's wineoss does,
+never writes again once its own buffer is smaller than one block.
+
+A game under Wine with a 30 ms buffer, filled 10 ms at a time,
+streamed through virtual_oss at -s 20ms: 10 s from the loopback had
+93 silent runs, each exactly one 20 ms block.  At -s 25ms or -s 40ms
+it was silent after the first blocks.
+
+Copy what is queued.  vclient_read_linear() already pads the rest of
+the block with silence, a path only synchronized profiles reached;
+there the loop now collects the block in parts while it waits.  The
+internal ring holds whole frames, so a partial read cannot split one.
+With the change the same game had two silent runs of 1 ms in 30 s
+at -s 20ms, and a client model of it played at -s 25ms and -s 40ms.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ usr.sbin/virtual_oss/virtual_oss/ring.c | 3 ---
+ 1 file changed, 3 deletions(-)
+
+diff --git a/usr.sbin/virtual_oss/virtual_oss/ring.c b/usr.sbin/virtual_oss/virtual_oss/ring.c
+index bc944e5a0878..e1cf0a5ca136 100644
+--- a/usr.sbin/virtual_oss/virtual_oss/ring.c
++++ b/usr.sbin/virtual_oss/virtual_oss/ring.c
+@@ -175,9 +175,6 @@ vring_read_linear(struct virtual_ring *pvr, uint8_t *dst, size_t total)
+ 	size_t buf_len;
+ 	size_t sum = 0;
+ 
+-	if (total > vring_total_read_len(pvr))
+-		return (0);
+-
+ 	while (total != 0) {
+ 		vring_get_read(pvr, &buf_ptr, &buf_len);
+ 		if (buf_len == 0)
+-- 
+2.56.1
+
