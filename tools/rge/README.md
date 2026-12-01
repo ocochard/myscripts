@@ -1,8 +1,10 @@
 # rge / RTL8126 PHY firmware decode + compare tools
 
 Tooling used to investigate why FreeBSD `rge(4)` links an onboard RTL8126A only
-at 1000baseT while Linux `r8169` trains 2.5G on the same silicon. Full writeup:
-`rge_rtl8126_stuck_1bg.md`.
+at 1000baseT. Linux `r8169` trains 2.5G on a different stepping (XID `0x649`),
+not on the failing chip (XID `0x64a`). Result: the `0x64a` chip is faulty. It
+also fails 2.5G under vendor `if_re` and Linux 7.0, on a cable and port proven
+good at 2.5G. Full writeup: `rge_rtl8126_stuck_1bg.md`.
 
 These scripts decode the Realtek PHY MCU "RAM code" from three sources and diff
 them:
@@ -37,7 +39,7 @@ them:
 
 ## Key findings (see doc for detail)
 
-- Chip is XID `0x64a` = a-3 ("rev.c") stepping; FreeBSD classifies it correctly.
+- Chip is XID `0x64a` = 8126A rev.b stepping (firmware `rtl8126a-3.fw`); FreeBSD classifies it correctly.
 - FreeBSD `mac_r26_2_mcu[]` == vendor `phy_mcu_ram_code_8126a_3_1` **byte-identical**.
 - Both differ from Linux `rtl8126a-3_0.0.5 08/30/24` by ~88 words (3.4%),
   common prefix 251 words. FreeBSD/vendor stamp version `0x0060`, Linux `0x0056`
