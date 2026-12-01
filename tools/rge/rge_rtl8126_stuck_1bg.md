@@ -2,6 +2,10 @@
 
 ## Conclusion
 
+Hosts: `framework` is a Framework Desktop that runs FreeBSD-CURRENT. For the
+Linux test it booted Ubuntu with kernel 7.0.0-14. `framework2` is a second
+Framework Desktop that runs Ubuntu.
+
 The onboard RTL8126A of framework (XID `0x64a`) links only at 1000baseT.
 Forcing `2500Base-T` gives permanent `no carrier`.
 
