@@ -26,7 +26,7 @@ the same build; see
   DaemonDocs doc-accuracy recipe and the no-MTP fallback.
 - **Warm, the two OSes are equal.** On Flash-Next, PP and TG are within 3 %
   on FreeBSD and Ubuntu at every depth (FreeBSD slightly ahead).
-- **FreeBSD halves Flash-Next PP from a cold start.** The 27.5 GB n-gram
+- **FreeBSD halves Flash-Next PP from a cold start.** The 28.8 GB n-gram
   embedding table stays in the mmap'd file and is paged in during prefill;
   on FreeBSD + ZFS those page faults starve the GPU until the pages are
   resident (PP 255 cold vs 530 warm at d=0). Ubuntu loses only 3 %.
@@ -79,7 +79,7 @@ llama-server \
 
 **Footnotes**:
 - **FreeBSD adds `--load-mode none --lazy-mode off`** (`llmsrv.sh` does it).
-  Without them the 27 GB n-gram table is paged in from ZFS during prefill
+  Without them the 28.8 GB n-gram table is paged in from ZFS during prefill
   and PP runs at half speed until it is resident; see
   [FreeBSD vs Ubuntu, 2026-11-26](#freebsd-vs-ubuntu-2026-11-26-flashnext-only).
 - **No `--no-host` flag.** Direct A/B on `frwk-linux` showed it is a no-op
@@ -373,8 +373,8 @@ none. One prompt, 2 reps, MTP nondeterministic: read gaps under ~5 % as noise.
 
 #### Why FreeBSD PP is halved from a cold start
 
-llama.cpp keeps Flash-Next's `token_embd.weight` (q6_K, the n-gram table,
-27 466 MiB) on the CPU as a **lazy-read** tensor
+llama.cpp keeps Flash-Next's `per_layer_token_embd.weight` (IQ4_NL, the
+n-gram table, 27 466 MiB) on the CPU as a **lazy-read** tensor
 (`LLAMA_LAZY_MODE_AUTO`: tensors over 4 GiB). It stays in the mmap'd GGUF
 with `POSIX_MADV_RANDOM`, and prefill faults its rows in on demand. The
 Vulkan buffer holds the other 50 191 MiB.

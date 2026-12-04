@@ -293,7 +293,7 @@ case "${MODEL}" in
     # N=2 was the measured peak on both hosts in the last N sweep (pre-v1.0.0;
     # not re-swept on v1.0.0).
     model_extra="--model-draft ${draft} --spec-type draft-mtp --spec-draft-n-max 2"
-    # FreeBSD: read the 27 GB lazy n-gram table into RAM at load. Left
+    # FreeBSD: read the 28.8 GB lazy n-gram table into RAM at load. Left
     # mmap'd, prefill page-faults it from ZFS and runs at half speed until
     # the pages are resident. No gain on Ubuntu.
     [ "${OS}" = "FreeBSD" ] && model_extra="${model_extra} --load-mode none --lazy-mode off"
