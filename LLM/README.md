@@ -96,12 +96,12 @@ staying in interactive chat.
 
 Example using a [llama.vim](https://github.com/ggml-org/llama.vim/tree/master) or a [vs-code](https://marketplace.visualstudio.com/items?itemName=ggml-org.llama-vscode):
 First download the model and start the llama server with the sampling settings from the model card.
-Recommended model is Qwen3.8-Flash-Next `UD-IQ3_XXS` (82 GB) with its
+Recommended model is Qwen3.8-Flash-Next Unsloth Dynamic 3.1 `UD-IQ3_XXS` (83.6 GB) with its
 self-contained Q8_0 MTP head (see [MTP](#speculative-decoding-with-multi-token-prediction-mtp)):
 ```
 hub=~/.cache/huggingface/hub/models--unsloth--Qwen3.8-Flash-Next-GGUF/snapshots/*
 build/bin/llama-server \
-  --model $hub/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00003.gguf \
+  --model $hub/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf \
   --model-draft $hub/MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf \
   --spec-type draft-mtp --spec-draft-n-max 2 \
   --no-mmproj \
@@ -152,15 +152,16 @@ For the Qwen3.8 models the head ships as a separate GGUF passed with
   from the same repo. The slot uses `--spec-draft-n-max 4` with
   `--spec-draft-sampling probabilistic`.
 - **Qwen3.8-Flash-Next (`flashnext` slot)**: `unsloth/Qwen3.8-Flash-Next-GGUF`,
-  the `UD-IQ3_XXS` shards plus `MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf`, at
+  the Unsloth Dynamic 3.1 `UD-IQ3_XXS` shards (2026-11-04 upload) plus `MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf`, at
   `--spec-draft-n-max 2`. Mainline llama.cpp needs that self-contained head,
   re-uploaded 2026-10-05: the `shared-` heads fail because mainline cannot
   borrow the main model's embedding (`tensor 'token_embd.weight' not found`),
   and the pre-2026-10-05 upload of the self-contained head aborts with
   `GGML_ASSERT(buffer) failed`. Stay on IQ3_XXS: with IQ4_XS the draft head
-  cannot load at any context size. On v1.0.0 (frwk-bsd, 2026-11-14) this gave
-  40.3 t/s decode vs 31.3 t/s spec-off, acceptance 0.65.
-- **Uncensored Flash-Next (`flashnext-abl` slot)**: the `flashnext` files plus
+  cannot load at any context size. On v1.0.0 (2026-12-04) this gave 42.9 /
+  40.6 Total TPS (frwk-bsd / frwk-linux) at ~4 k vs 30.3 / 29.3 spec-off,
+  acceptance 0.81.
+- **Uncensored Flash-Next (`flashnext-abl` slot)**: the `flashnext` UD 3 files plus
   `abliteration-lora.gguf` (2.3 MB) from
   `mrfakename/Qwen3.8-Flash-Next-abliterated-GGUF`, loaded with `--lora`. It is
   a rank-1 refusal-direction ablation, so no second 82 GB download. On v1.0.0

@@ -18,6 +18,9 @@
 #   CTX=131072              → default --ctx-size; a registry slot may lower it
 #                             via its own ctx field (weights that leave no room
 #                             for a 131072 KV reservation).
+#   LOAD_FLAGS="--load-mode none --lazy-mode off" → load flags for llama-bench
+#                             and llama-server (default: llama-bench mmap, server
+#                             llama.cpp default)
 set -eu
 
 OUT=${OUT:-/tmp/bench-all.md}
@@ -29,6 +32,7 @@ PORT=${PORT:-8090}
 STAGES=${STAGES:-llama-bench,server,mtp-sweep}
 MTP_NS=${MTP_NS:-"2 3 4 5 8 16"}
 CTX=${CTX:-131072}
+LOAD_FLAGS=${LOAD_FLAGS:-}
 
 OS=$(uname -s)
 HOSTNAME_SHORT=$(hostname | cut -d. -f1)
@@ -78,6 +82,7 @@ MODELS='
 qwen38-mtp-q8: models--ggml-org--Qwen3.8-27B-GGUF               : Qwen3.8-27B-Q8_0.gguf               : dense : 1 : mtp-Qwen3.8-27B-Q8_0.gguf : - : Qwen3.8-27B Q8_0
 qwen38-q8    : models--unsloth--Qwen3.8-27B-GGUF                : Qwen3.8-27B-UD-Q8_K_XL.gguf         : dense : 0 : - : - : Qwen3.8-27B UD-Q8_K_XL
 flashnext-iq3: models--unsloth--Qwen3.8-Flash-Next-GGUF : UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00003.gguf : moe : 1 : MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf : - : Qwen3.8-Flash-Next UD-IQ3_XXS
+flashnext-v31: models--unsloth--Qwen3.8-Flash-Next-GGUF : UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf : moe : 1 : MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf : - : Qwen3.8-Flash-Next v3.1 UD-IQ3_XXS
 flashnext-gsq: models--ISTA-DASLab--Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF : IQ1_M/Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00001-of-00002.gguf : moe : 1 : models--unsloth--Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf : - : Qwen3.8-Flash-Next-GSQ-RCO-Coder IQ1_M
 '
 
@@ -171,6 +176,7 @@ start_server() {
     --ctx-size "${ctx_size:-${CTX}}" --parallel 1 \
     --jinja \
     ${draft_arg} \
+    ${LOAD_FLAGS} \
     --host 127.0.0.1 --port "${PORT}" \
     "$@" \
     >/tmp/llama-srv-bench.log 2>&1 &
@@ -266,7 +272,7 @@ stage_llama_bench() {
           --batch-size 2048 --ubatch-size 512 \
           --n-prompt 4096 --n-gen 128 \
           --n-depth "${depth}" \
-          --load-mode mmap --threads "$(nproc_portable)" \
+          ${LOAD_FLAGS:---load-mode mmap} --threads "$(nproc_portable)" \
           --repetitions 2 \
           --output md 2>&1) && break
         # cold-start GTT OOM (observed on FreeBSD Mesa 26 Q8 dense): retry once

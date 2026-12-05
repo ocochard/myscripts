@@ -19,8 +19,11 @@ the same build; see
 ## TL;DR
 
 - **Recommended: `MODEL=flashnext`**, Qwen3.8-Flash-Next (125B/6B-active MoE)
-  at UD-IQ3_XXS (82 GB) + self-contained Q8_0 MTP head at N=2: 35-39 t/s
-  decode on both hosts at `--ctx-size 131072`, draft acceptance 0.61-0.70.
+  at Unsloth Dynamic 3.1 UD-IQ3_XXS (83.6 GB) + self-contained Q8_0 MTP head
+  at N=2: 42.9 / 40.6 Total TPS (FreeBSD / Ubuntu) at ~4 k and
+  `--ctx-size 131072`, draft acceptance 0.81. The 3.1 upload drafts 4-12 %
+  faster than the earlier one and scored 12/15 vs 10/15 on `fbsd-quality`;
+  see [Unsloth Dynamic 3.1 vs 3](#unsloth-dynamic-31-vs-3-2026-12-04-flashnext).
 - **Dense alternatives: Qwen3.8-27B.** `qwen38-mtp` (Q8_0 + sidecar MTP head)
   decodes at ~17 t/s; `qwen38-q8` (UD-Q8_K_XL, no MTP) at ~7 t/s and is the
   DaemonDocs doc-accuracy recipe and the no-MTP fallback.
@@ -48,7 +51,7 @@ Decode t/s on one coding prompt, llama.cpp v1.0.0, `llmsrv.sh` defaults
 
 | Recipe (`MODEL=`)  | Model                                      | Decode t/s       | Draft acceptance | Notes |
 |--------------------|--------------------------------------------|-----------------:|-----------------:|-------|
-| **`flashnext`** ★  | Qwen3.8-Flash-Next UD-IQ3_XXS + MTP N=2    | **38.2-38.6 / 35.4-38.9** | 0.61-0.70 | 125B `qwen4exp`, 82 GB. Fastest recipe here. `llmsrv.sh` default and `USAGE=coding`. |
+| **`flashnext`** ★  | Qwen3.8-Flash-Next UD 3.1 UD-IQ3_XXS + MTP N=2 | **42.9 / 40.6** (total TPS) | 0.81 | 125B `qwen4exp`, 83.6 GB. Fastest recipe here. `llmsrv.sh` default and `USAGE=coding`; `UD=3` serves the earlier upload. |
 | `qwen38-mtp`       | Qwen3.8-27B Q8_0 + sidecar MTP Q8_0 head   | 17.0 / 17.4      | 405/774, 411/749 | Dense. |
 | `qwen38-q8`        | Qwen3.8-27B UD-Q8_K_XL, no MTP             |  7.3 / 7.2       | n/a              | DaemonDocs doc-accuracy recipe; fallback when MTP misbehaves. `USAGE=doc`. |
 | `flashnext-gsq`    | Flash-Next GSQ-RCO Coder IQ1_M + borrowed MTP N=2 | 41.7 (total TPS) / not run | 0.81 | 58 GB, half the experts pruned. Faster, scores 9/15 vs 12/15 on `fbsd-quality`. Experimental. |
@@ -57,10 +60,10 @@ Decode t/s on one coding prompt, llama.cpp v1.0.0, `llmsrv.sh` defaults
 ★ = recommended and the `llmsrv.sh` default; `USAGE=coding` → `flashnext`,
 `USAGE=doc` → `qwen38-q8`.
 
-Agentic quality (`fbsd-quality`, run `v41`): Flash-Next on v1.0.0 scored
-11/15 (t1 2/3, t2 2/3, t3 3/3, t4 3/3, t5 1/3), median `model_s` 1 777. 26 %
-of its steps were lost to a harness bug since fixed, so this understates the
-model; details in [fbsd-quality/README.md](fbsd-quality/README.md).
+Agentic quality (`fbsd-quality`, run `v46`): Flash-Next UD 3.1 on v1.0.0
+scored 12/15 (t1 3/3, t2 1/3, t3 3/3, t4 3/3, t5 2/3), median `model_s`
+1 302; the earlier upload scored 10/15 in the same session (`v47`). Details
+in [fbsd-quality/README.md](fbsd-quality/README.md).
 
 ## Recommended runtime config
 
@@ -69,7 +72,7 @@ files from `unsloth/Qwen3.8-Flash-Next-GGUF`:
 
 ```sh
 llama-server \
-  -m UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00003.gguf \
+  -m UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf \
   --model-draft MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf \
   --spec-type draft-mtp --spec-draft-n-max 2 \
   --device Vulkan0 --flash-attn on --no-mmproj --metrics --jinja \
@@ -163,7 +166,7 @@ Derived figures:
 
 TG is slow because each token needs a full pass over the model. Speculative
 decoding attacks that: a small, cheap **draft model** (here an **MTP**,
-Multi-Token Prediction, head: ~4.1 GB beside Flash-Next's 82 GB) guesses the
+Multi-Token Prediction, head: ~4.1 GB beside Flash-Next's 83.6 GB) guesses the
 next few tokens, and the big model then **verifies them all in a single pass**.
 `--spec-draft-n-max N` sets how many tokens it may guess ahead.
 
@@ -276,7 +279,7 @@ active, 512 experts (10 routed + 1 shared), 48 layers of
 `3 × (Gated DeltaNet → MoE) → 1 × (Qwen Sparse Attention → MoE)`, plus a 20 M-entry
 n-gram embedding (51B params alone). Native context 262 144.
 
-### Verdict: use UD-IQ3_XXS (82 GB) + MTP at N=2. Nothing larger is worth it.
+### Verdict: use UD 3.1 UD-IQ3_XXS (83.6 GB) + MTP at N=2. Nothing larger is worth it.
 
 `llmsrv.sh` slot: **`MODEL=flashnext`**. It is the fastest recipe in this
 document and the only way to run a 125B model here at usable speed.
@@ -290,7 +293,8 @@ Two head traps on mainline:
   The re-uploaded self-contained Q8_0 head (4 137 429 120 B, md5
   `06f833bea518d9e7e4050d47806a42fa`) works.
 
-Decode on one 800-token coding prompt, IQ3_XXS, temp 0.6, frwk-bsd:
+Decode on one 800-token coding prompt, the UD 3 IQ3_XXS upload, temp 0.6,
+frwk-bsd:
 
 | config                         |    ctx | decode t/s  | acceptance | mean len |
 |--------------------------------|-------:|------------:|-----------:|---------:|
@@ -298,12 +302,11 @@ Decode on one 800-token coding prompt, IQ3_XXS, temp 0.6, frwk-bsd:
 | MTP N=2, self-contained Q8_0   |  32768 | 40.3        | 0.66       | 2.31     |
 | MTP N=2, self-contained Q8_0   | 131072 | 39.6 / 40.0 | 0.65       | 2.30     |
 
-Through `llmsrv.sh MODEL=flashnext` (ctx 131072): 38.6 / 38.2 t/s on
-frwk-bsd, 38.9 / 35.4 on frwk-linux, acceptance 0.61-0.70. These are decode
-rates, not Total TPS. N=2 has not been re-swept on v1.0.0.
+N=2 is the peak, or within the noise of N=3, on both hosts and both uploads
+in the v1.0.0 sweeps below.
 
-Agentic quality on v1.0.0: `fbsd-quality` run `v41` scored 11/15 (see
-[Which recipe to use](#which-recipe-to-use) and
+Agentic quality on v1.0.0: `fbsd-quality` run `v46` (UD 3.1) scored 12/15
+and `v47` (UD 3) 10/15 (see
 [fbsd-quality/README.md](fbsd-quality/README.md)).
 
 Quant selection is forced by memory, and the ceiling is **the GTT aperture, not
@@ -316,12 +319,82 @@ total RAM**:
 | UD-Q5_K_XL   | 158 GB | never fits                                          |
 | UD-Q4_K_XL   | 111 GB | upstream's own recommended pairing; does not fit here |
 | UD-IQ4_XS    | 93.7 GB| loads, but **not worth using**, see below           |
-| **UD-IQ3_XXS**| **82 GB** | **the recipe**                                   |
+| **UD-IQ3_XXS**| **83.6 GB** | **the recipe**                                 |
+
+### Unsloth Dynamic 3.1 vs 3, 2026-12-04 (`flashnext`)
+
+Unsloth re-quantized every UD quant of `unsloth/Qwen3.8-Flash-Next-GGUF` on
+2026-11-04 ("Dynamic v3.1"). `llmsrv.sh MODEL=flashnext` serves 3.1;
+`UD=3` serves the earlier upload (`flashnext-abl` stays on 3, the only one
+its LoRA was tested on). What changed for IQ3_XXS:
+
+- 4 shards instead of 3, 83.6 GB instead of 82.0 GB. The n-gram table
+  (`per_layer_token_embd.weight`, IQ4_NL, 28 800 138 240 B in both uploads)
+  is now its own shard, `-00004-of-00004`. The repo's `engram/` folder ships
+  the same table as Q5_1, Q8_0 and BF16, loadable with `--ple` (llama.cpp
+  b12233+); untested here, and Q8_0 adds 25.6 GB against the GTT aperture.
+- The embedded chat template is the same in both uploads (md5
+  `2a79880b328d0e0387c8ecb62c4c0c80`, Unsloth's own). Qwen's 2026-11-07
+  template change only adds `{% generation %}` training-mask tags and does
+  not change what llama.cpp renders.
+- The MTP head is unchanged.
+
+Method: same session and build (`b1b770d90`) on both hosts,
+`bench-all.sh ONLY=flashnext-iq3,flashnext-v31 MTP_NS="2 3 4"
+LOAD_FLAGS="--load-mode none --lazy-mode off"`, old upload first in every
+stage. The load flags keep the two uploads (165 GB together) from evicting
+each other's pages, which on FreeBSD would mix the cold-prefill penalty into
+the A/B. FreeBSD ran stock main n291187 with `hw.amdiommu.enable=0`.
+`bench_model.py` samples at temp 0, so draft acceptance is reproducible:
+repeated configs gave identical ratios.
+
+**llama-bench, pp4096 / tg128, UD 3 → UD 3.1:**
+
+| depth | FreeBSD PP | FreeBSD TG | Ubuntu PP | Ubuntu TG |
+|------:|-----------:|-----------:|----------:|----------:|
+| 0     | 550.9 → 552.1 | 31.67 → 31.81 | 524.0 → 526.0 | 29.48 → 30.58 |
+| 8192  | 475.7 → 467.9 | 30.56 → 30.70 | 448.8 → 445.7 | 29.29 → 29.72 |
+| 32768 | 345.5 → 343.1 | 28.98 → 29.19 | 328.7 → 329.4 | 26.91 ± 0.66 → 28.10 |
+
+**`llama-server` + `bench_model.py`, Total TPS at ~4 k (draft acceptance),
+UD 3 → UD 3.1:**
+
+| config | FreeBSD | Ubuntu |
+|---|---|---|
+| spec-off | 30.0 → 30.3 | 28.6 → 29.3 |
+| spec-off, ~32 k | 28.3 → 28.5 | 26.7 → 27.3 |
+| N=2 | server failed → **42.9** (0.81) | 36.4 (0.73) → **40.6** (0.81) |
+| N=3 | 39.8 (0.68) → 43.5 (0.76) | 37.8 (0.67) → 41.5 (0.73) |
+| N=4 | 39.2 (0.60) → 40.8 (0.66) | 35.3 (0.57) → 40.2 (0.63) |
+| N=5 | 34.6 (0.51) → 38.7 (0.57) | 30.4 (0.46) → 36.8 (0.57) |
+| N=5, ~32 k | 41.2 (0.56) → 44.3 (0.64) | 34.4 (0.51) → 38.8 (0.61) |
+
+Spec-off speed is unchanged within ~2 %, and Unsloth's "5 % faster" does not
+show without MTP. The gain is draft acceptance: 3.1 agrees more often with the
+unchanged MTP head at every N on both hosts, worth 4-21 % Total TPS with MTP
+on (+9-12 % at N=2-3). N=3 beats N=2 by 1.4-2.2 %, inside the noise, so N=2
+stays the recipe.
+
+Agentic quality, `fbsd-quality` t1-t5 × 3 reps, both arms served from
+frwk-linux back to back with the same harness and tree: UD 3.1 scored 12/15
+(`v46`), UD 3 10/15 (`v47`). With 15 attempts per arm that is not a
+significant difference, but nothing points to a regression.
+
+5 of 14 FreeBSD MTP server starts failed: UD 3 at N=5, N=2, N=3 (three in
+a row) and N=2 after a reboot, UD 3.1 at N=2. dmesg logged the Mesa-26 CPC
+fault (`Faulty UTCL2 client ID: CPC (0x5)`, then `ring comp_1.1.0
+timeout`) three times; the other two failures logged nothing, so their
+cause is unknown. The UD 3.1 N=2 failure left `llama-server` stuck in
+`drm_suballoc_new` (state D, immune to `kill -9`), and only a reboot
+recovered the GPU. All 6 spec-off starts and all 12 Ubuntu starts came up.
+The UD 3 N=2 FreeBSD point is missing for that reason; the 2026-11-26 sweep
+below has it at 38.9 (0.72).
 
 ### FreeBSD vs Ubuntu, 2026-11-26 (`flashnext` only)
 
 Same llama.cpp v1.0.0 (`b1b770d90`, the peeled `v1.0.0` tag) on both hosts,
-`bench-all.sh ONLY=flashnext-iq3`, plus targeted llama-bench reruns. GPU stack
+`bench-all.sh ONLY=flashnext-iq3` (the UD 3 upload), plus targeted
+llama-bench reruns. GPU stack
 unchanged on both (Mesa 26.2.2 / 26.0.8, same firmware); Ubuntu was on kernel
 7.0.0-44 and freshly rebooted. FreeBSD ran the NPU-branch `GENERIC-NODEBUG`
 kernel (amdiommu on) for the bench-all run, and stock main n291187

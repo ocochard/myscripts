@@ -48,12 +48,13 @@ Environment variables:
                 DaemonDocs quality bench, and the fallback when the MTP
                 draft path misbehaves.
   MODEL=flashnext
-                DEFAULT. Qwen3.8-Flash-Next 125B/6B-active MoE, UD-IQ3_XXS (82 GB) +
-                self-contained Q8_0 MTP head at N=2. Mainline llama.cpp
-                >= v1.0.0: 38-40 t/s decode, acceptance 0.61-0.70. Takes the full
-                131072 CTX. Do not substitute a bigger quant: IQ4_XS
-                (93.7 GB) cannot load the draft head at all. MTP is flaky on
-                FreeBSD (Mesa 26 RADV).
+                DEFAULT. Qwen3.8-Flash-Next 125B/6B-active MoE, Unsloth
+                Dynamic 3.1 UD-IQ3_XXS (83.6 GB) + self-contained Q8_0 MTP
+                head at N=2. Mainline llama.cpp >= v1.0.0: 40.6-42.9 Total
+                TPS at ~4 k, acceptance 0.81. Takes the full 131072 CTX. Do
+                not substitute a bigger quant: IQ4_XS (93.7 GB) cannot load
+                the draft head at all. MTP is flaky on FreeBSD (Mesa 26
+                RADV). UD=3 serves the Sep 2026 upload instead.
   MODEL=flashnext-abl
                 flashnext with mrfakename's rank-1 abliteration LoRA
                 (abliteration-lora.gguf, 2.3 MB) applied at load: refusals
@@ -226,9 +227,9 @@ case "${MODEL}" in
     model_extra="--jinja --model-draft ${draft} --spec-type draft-mtp --spec-draft-n-max 4 --spec-draft-sampling probabilistic"
     ;;
   flashnext|flashnext-abl)
-    # DEFAULT. Qwen3.8-Flash-Next, 125B/6B-active `qwen4exp` MoE, UD-IQ3_XXS (82 GB) +
-    # the self-contained Q8_0 sidecar MTP head. v1.0.0: 38-40 t/s decode with
-    # N=2, acceptance 0.61-0.70.
+    # DEFAULT. Qwen3.8-Flash-Next, 125B/6B-active `qwen4exp` MoE, Unsloth
+    # Dynamic 3.1 UD-IQ3_XXS (83.6 GB) + the self-contained Q8_0 sidecar MTP
+    # head. v1.0.0: 40.6-42.9 Total TPS at ~4 k with N=2, acceptance 0.81.
     #
     # THREE hard requirements, all of them load-time failures if unmet:
     #
@@ -236,7 +237,7 @@ case "${MODEL}" in
     #    one: mainline cannot borrow the main model's embedding
     #    (`tensor 'token_embd.weight' not found`), and the pre-Oct-05 upload of
     #    the self-contained head aborts with `GGML_ASSERT(buffer) failed`.
-    # 2. IQ3_XXS (82 GB), NOT IQ4_XS (93.7 GB). One quant step up and the
+    # 2. IQ3_XXS (83.6 GB), NOT IQ4_XS (93.7 GB). One quant step up and the
     #    draft head cannot load at ANY --ctx-size: 93.7 GB resident leaves the
     #    driver unable to fund a second model's command submission
     #    (`radv/amdgpu: Not enough memory for command submission` →
@@ -270,18 +271,29 @@ case "${MODEL}" in
       echo "  that needs RoPE/YaRN scaling and is untested here" >&2
     fi
     hf_repo="unsloth/Qwen3.8-Flash-Next-GGUF"
-    # Sharded: pass shard 00001 (the tensor-free header); llama.cpp opens 2/3.
+    # Sharded: pass shard 00001 (the tensor-free header); llama.cpp opens the rest.
     # QUANT overrides the default IQ3_XXS (no other quant is cached). IQ4_XS
     # will not load the draft head (the load wedges at "loading draft model")
     # and the gttsize it needs panicked Linux (see above); keep QUANT for
     # spec-off experiments only.
     q="${QUANT:-UD-IQ3_XXS}"
-    hf_file="${q}/Qwen3.8-Flash-Next-${q}-00001-of-00003.gguf"
+    # UD picks the Unsloth Dynamic upload: 3.1 (2026-11-04, 4 shards, the
+    # n-gram table in its own shard) or 3 (Sep 2026, 3 shards). 3.1 scored
+    # higher on MTP acceptance and fbsd-quality. The abliteration LoRA was
+    # only tested on 3, so flashnext-abl stays there.
+    ud="${UD:-3.1}"
+    [ "${MODEL}" = "flashnext-abl" ] && ud="${UD:-3}"
+    case "${ud}" in
+      3)   shards=00003; ud_tag="" ;;
+      3.1) shards=00004; ud_tag="-v3.1" ;;
+      *)   echo "UD=${ud}: expected 3 or 3.1" >&2; exit 1 ;;
+    esac
+    hf_file="${q}/Qwen3.8-Flash-Next-${q}-00001-of-${shards}.gguf"
     hf_draft="MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf"
     hf_dir="${HF_HUB}/models--unsloth--Qwen3.8-Flash-Next-GGUF"
     model=$(hf_resolve "${hf_dir}" "${hf_file}")
     draft=$(hf_resolve "${hf_dir}" "${hf_draft}")
-    alias="Qwen3.8-Flash-Next-${q}-MTP"
+    alias="Qwen3.8-Flash-Next-${q}${ud_tag}-MTP"
     warmup_flag=""
     # Not A/B'd on this arch; keep the FreeBSD-dense precedent of leaving it off.
     [ "${OS}" = "FreeBSD" ] && nohost_flag=""
