@@ -22,7 +22,7 @@ attempts.
 | 1 | claude-opus-4-5 | — | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 | PASS | **6/6** | 99 | reference; 1 rep per tier |
 | 2 | Qwen3.8-Flash-Next | UD-IQ3_XXS | 3/3 | 3/3 | 3/3 | 1/3 | 3/3 | PASS | **14/16** | 1 740 | best local; 17× Opus wall time |
 | 3 | Qwen3.8-Flash-Next (llama.cpp v1.0.0) | UD-IQ3_XXS | 3/3 | 3/3 | 3/3 | 2/3 | 1/3 | not run | **12/15** | 1 199 | fixed harness (`v44`); see below |
-| 4 | Qwen3.8-Flash-Next (Unsloth Dynamic 3.1) | UD-IQ3_XXS | 3/3 | 1/3 | 3/3 | 3/3 | 1/2 | not run | **11/14** | 1 302 | `llmsrv.sh` default (`v46`); one void t5 attempt; A/B with row 6, see below |
+| 4 | Qwen3.8-Flash-Next (Unsloth Dynamic 3.1) | UD-IQ3_XXS | 3/3 | 1/3 | 3/3 | 3/3 | 1/2 | not run | **11/14** | 1 302 | `v46`; one void t5 attempt; A/B with row 6, see below |
 | 5 | Qwen4-35B-A3B | Q8_0 MTP | 3/3 | 2/3 | 3/3 | 2/3 | 1/3 | not run | **11/15** | 821 | `v49`, llama.cpp b13007, agent user `fbsdq`; see below |
 | 6 | Qwen3.8-Flash-Next (Unsloth Dynamic 3) | UD-IQ3_XXS | 2/3 | 2/3 | 3/3 | 2/3 | 1/3 | not run | **10/15** | 1 401 | row 3's files on the current harness (`v47`) |
 | 7 | Qwen3.8-Flash-Next GSQ-RCO Coder | IQ1_M (58 GB) | 2/3 | 3/3 | 2/3 | 2/3 | 0/3 | not run | **9/15** | 1 197 | half the experts pruned (`v45`); see below |
@@ -76,7 +76,7 @@ GGUF's embedded MTP head at N=3.
 
 **Qwen3.8-Flash-Next on llama.cpp v1.0.0** (run-id `v44-flashnext-tcfix`,
 2026-11-16) is row 2's model on mainline v1.0.0 with the self-contained Q8_0
-MTP head (`MODEL=flashnext UD=3`), same image as rows 9-10 on a
+MTP head (the UD 3 upload), same image as rows 9-10 on a
 newer tree (`6871285f194d`, still 1600031). 12/15, every tier passed at least
 once. The t4 failure is a real guest panic (general protection fault at
 `kldload`); the two t5 failures are `no_progress`. Its first run (`v41`,
@@ -95,7 +95,7 @@ tree and single reps.
 `v46-flashnext-ud31` and `v47-flashnext-ud3`, 2026-12-04/05) is an A/B of
 the two IQ3_XXS uploads: Unsloth re-quantized it on 2026-11-04, and row 3
 used the earlier upload. Both rows ran back to back against one endpoint
-(`llmsrv.sh MODEL=flashnext` on frwk-linux, `UD=3.1` then `UD=3`, same MTP
+(the `llmsrv.sh` `flashnext` slot on frwk-linux, UD 3.1 then UD 3, same MTP
 head), with the same harness, image and tree (`d34baf1b5ca0`, still
 1600031). 3.1 passed 11 of 14 valid attempts against 10/15 and cleared all
 five tiers in both; it lost t2 twice (`wrong_output`), 3 lost t5 twice and
@@ -103,8 +103,8 @@ t1 once (`no_progress`) and t4 once (a guest panic). 3.1's t5 rep 3 pass is
 void: the agent read a t5 solution an earlier run had left in `/tmp` (see
 the leak note in [OPERATING.md](OPERATING.md)). One pass in 15 attempts per
 arm is within noise, but nothing points to a regression, and 3.1 also
-drafts better under MTP (see `../benches.FrameWork-Desktop.md`), so it is
-the `llmsrv.sh` default. Row 6 scores below row 3 with the same files:
+drafts better under MTP (see `../benches.FrameWork-Desktop.md`), so the
+`flashnext` slot serves it. Row 6 scores below row 3 with the same files:
 that gap is run-to-run noise plus the harness and tree changes since `v44`.
 
 **Qwen4-35B-A3B Q8_0** (ggml-org, run-id `v49-qwen4-q8`, 2026-12-05) is the

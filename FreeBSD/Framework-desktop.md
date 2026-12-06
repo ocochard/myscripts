@@ -110,9 +110,7 @@ and OS. Default slot is `qwen4`:
 ```sh
 ./LLM/llmsrv.sh                  # default: qwen4 (Qwen4-35B-A3B Q8_0 + MTP head)
 MODEL=flashnext ./LLM/llmsrv.sh  # Qwen3.8-Flash-Next UD 3.1 IQ3_XXS + MTP head
-MODEL=qwen38-mtp ./LLM/llmsrv.sh # Qwen3.8-27B dense Q8_0 + Q8_0 MTP head
-MODEL=qwen38-q8 ./LLM/llmsrv.sh  # Qwen3.8-27B dense Q8_K_XL, spec-off fallback
-MODEL=flashnext-abl ./LLM/llmsrv.sh  # flashnext + abliteration LoRA (uncensored)
+SPEC=0 ./LLM/llmsrv.sh           # spec-off (no MTP head)
 ```
 
 Default model: **Qwen4-35B-A3B** (35B/3B-active MoE, ggml-org Q8_0, 49.0 GB)
@@ -126,8 +124,8 @@ command are in
 
 Qwen3.8-Flash-Next (125B/6B-active MoE, Unsloth Dynamic 3.1 `UD-IQ3_XXS`,
 83.6 GB) plus the self-contained Q8_0 MTP draft head at N=2. On llama.cpp
-v1.0.0: 42.9 Total TPS at ~4 k, draft acceptance 0.81. Equivalent command on
-FreeBSD:
+b13007: 45.0 Total TPS at ~4 k, draft acceptance 0.78. Its files are not
+cached on the hosts. Equivalent command on FreeBSD:
 
 ```sh
 hub=~/.cache/huggingface/hub/models--unsloth--Qwen3.8-Flash-Next-GGUF/snapshots/*
@@ -163,81 +161,53 @@ MTP is flaky on FreeBSD (Mesa 26 RADV), not unusable. Some cold starts hit a
 GPUVM fault (`[gfxhub] page fault`, client ID CPC (0x5),
 `ring comp_1.1.0 timeout`). Check the server log for
 `draft acceptance = 0.xxxxx` on each cold start. If it reads `0.00000`, the
-head is dead: restart, or fall back to `MODEL=qwen38-q8`.
-
-### Uncensored variant (`flashnext-abl`)
-
-`MODEL=flashnext-abl` is the same recipe plus mrfakename's rank-1
-abliteration LoRA (`abliteration-lora.gguf`, 2.3 MB), applied at load with
-`--lora`. It reuses the cached IQ3_XXS shards and MTP head, so no second 82 GB
-download. The LoRA projects one refusal direction out of `o_proj`,
-`linear_attn.out_proj` and `shared_expert.down_proj` in all 48 layers. Routed
-experts, embeddings and the MTP layer are untouched. Author's measurement on
-Q8_0: refusals 99 to 7 per 100, harmless KL 0.068. On llama.cpp v1.0.0
-(framework, 2026-11-19, A/B via the per-request LoRA scale, thinking off) it
-loads on IQ3_XXS + Vulkan with MTP on. Two refusal prompts were refused at
-scale 0 and answered at scale 1. Decode and draft acceptance did not change:
-38.5-40.1 vs 39.5-40.2 t/s and 0.64-0.68 vs 0.65-0.68 on prose, 45.0 vs
-46.4 t/s and 0.84 vs 0.86 on a C coding prompt. One sample per cell, so
-quality is not measured. Alias:
-`Qwen3.8-Flash-Next-UD-IQ3_XXS-abliterated-MTP`.
-
-Fetch the LoRA once (`llmsrv.sh` prints this command when it is missing):
-
-```sh
-d=~/.cache/huggingface/hub/models--mrfakename--Qwen3.8-Flash-Next-abliterated-GGUF/snapshots/main
-mkdir -p $d && curl -fL -o $d/abliteration-lora.gguf \
-  https://huggingface.co/mrfakename/Qwen3.8-Flash-Next-abliterated-GGUF/resolve/main/abliteration-lora.gguf
-```
-
-For an A/B on one server, send `"lora":[{"id":0,"scale":0}]` in a request to
-turn the LoRA off for that request.
+head is dead: restart, or run `SPEC=0` for spec-off.
 
 ### Parameters
 
 | Option | What it does |
 | --- | --- |
-| `--model <shard 00001>` | Sharded GGUF: pass shard 00001 (tensor-free header); llama.cpp opens 2/3. |
+| `--model <shard 00001>` | Sharded GGUF: pass shard 00001 (tensor-free header); llama.cpp opens the rest. |
 | `--model-draft` / `--spec-type draft-mtp` | MTP speculative decoding with the sidecar head. |
-| `--spec-draft-n-max 2` | Tokens drafted per verify step. N=2 was the measured peak (not re-swept on v1.0.0). |
+| `--spec-draft-n-max 2` | Tokens drafted per verify step. N=2 is the measured peak for both models on b13007. |
 | `--no-mmproj` | Skip the vision projector shipped in the repo (text-only coding). |
 | `--alias <name>` | Name advertised in the OpenAI-compatible API. |
 | `--device Vulkan0` | Restrict offload to the named ggml device (the iGPU). |
-| `--temperature / --top-p / --top-k / --min-p` | Sampling. Qwen3 thinking-coder preset. |
+| `--temperature / --top-p / --top-k / --min-p` | Sampling. Qwen thinking preset at temp 0.6. |
 | `--jinja` | Use the GGUF's embedded chat template: `<think>` goes to `reasoning_content`, correct tool-call boundaries for agents. |
 | `--flash-attn on` | Force fused Flash-Attention kernel. +2.8% PP, free. |
 | `--batch-size 2048` | Logical batch (`n_batch`): max prompt tokens grouped per decode call. |
 | `--ubatch-size 512` | Physical microbatch (`n_ubatch`): tokens per kernel launch. Must divide `--batch-size`. |
-| `--ctx-size 131072` | Practical sweet spot, not a ceiling. Cost is cold prefill: ~40 s at 32k, ~5 min at 128k. |
+| `--ctx-size 131072` | Default, not a ceiling (native: 1048576 Qwen4, 262144 Flash-Next). Cost is cold prefill: ~31 s (Qwen4) / ~73 s (Flash-Next) at 32k. |
 | `--parallel 1` | Single decoding slot (interactive single-client use). |
+| `--load-mode none --lazy-mode off` | FreeBSD only: read the lazy n-gram table into RAM at load, or prefill runs at half speed while ZFS pages it in. |
 
-`RADV_DEBUG=zerovram` is only for Mesa 24 (required there); on Mesa 25+ it
-crashes runs. `llmsrv.sh` picks it from the installed `mesa-libs` version.
+Do not set `RADV_DEBUG=zerovram`: not needed on Mesa 26, and it crashed runs
+on Mesa 25 that succeeded without it.
 
 ### Flags deliberately omitted
 
 | Option | Why it's off |
 | --- | --- |
-| `--no-host` | Not A/B'd for flashnext on FreeBSD; crashes the dense 27B on FreeBSD. `llmsrv.sh` sets it only on Linux. |
-| `--no-mmap` / `-mmp 0` | Wedges the GPU on this stack; needs a reboot. |
-| `--direct-io` | Same GPU wedge as `--no-mmap`. |
+| `--no-host` | No-op with a small BIOS UMA carve-out (A/B on frwk-linux). |
+| `--no-mmap` / `-mmp 0` / `--direct-io` | Wedged the GPU on Mesa 25; superseded by `--load-mode none`. |
 | `--kv-unified` | No effect for single-client coding (only relevant with `--parallel N>1`). |
-| `--cache-reuse N` | Qwen3 uses M-RoPE; unsupported (`llama_memory_can_shift()` returns false). |
+| `--cache-reuse N` | Qwen models use M-RoPE; unsupported (`llama_memory_can_shift()` returns false). |
 | `--ctk q8_0` / `--ctv q8_0` | Quantized KV cache crashes Vulkan on this driver/build. |
-| `--batch-size 4096 --ubatch-size 1024` | ~3% slower than 2048/512 on this build. |
-| `--ctx-size > 262144` | Beyond the model's native context; needs RoPE scaling, untested. |
+| `--batch-size 4096 --ubatch-size 1024` | ~3% slower than 2048/512 (measured on v1.0.0). |
+| `--ctx-size` above native | Needs RoPE scaling, untested. |
 
 ## Benchmark commands
 
 ```sh
 # llama-bench has no MTP: this measures the spec-off target only.
-build/bin/llama-bench \
-  -m ~/.cache/huggingface/hub/models--unsloth--Qwen3.8-Flash-Next-GGUF/snapshots/*/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00003.gguf \
-  --device Vulkan0 \
+~/llama.cpp-b13007/build/bin/llama-bench \
+  -m ~/.cache/huggingface/hub/models--ggml-org--Qwen4-35B-A3B-GGUF/snapshots/*/Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf \
+  --device Vulkan0 --load-mode none --lazy-mode off \
   -p 4096 -n 128 -d 0 -fa 1 -r 2
 
-# All llmsrv.sh slots, end to end with MTP:
-./LLM/bench-all.sh
+# Every cached model in the bench-all.sh registry, end to end with MTP:
+LLAMA_DIR=~/llama.cpp-b13007 ./LLM/bench-all.sh
 
 # End-to-end OpenAI-style streaming bench (requires running llama-server):
 python3 LLM/bench_model.py -u http://127.0.0.1:8080 \
@@ -260,7 +230,7 @@ Point it at local `llama-server` via the standard `OPENAI_*` env vars
 ```sh
 OPENAI_BASE_URL="http://127.0.0.1:8080/v1"; export OPENAI_BASE_URL
 OPENAI_API_KEY="not-needed";                export OPENAI_API_KEY
-OPENAI_MODEL="Qwen3.8-Flash-Next-UD-IQ3_XXS-MTP"; export OPENAI_MODEL
+OPENAI_MODEL="Qwen4-35B-A3B-Q8_0-MTP"; export OPENAI_MODEL
 ```
 
 `OPENAI_API_KEY` must be set (SDK requires it) but the value is ignored.

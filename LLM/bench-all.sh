@@ -12,7 +12,7 @@
 #
 # Env knobs:
 #   OUT, JSONLOG, LLAMA_DIR, HF_HUB, PORT (default 8090)
-#   ONLY=flashnext-iq3,qwen38-mtp-q8 → run only these model slots (default: all cached)
+#   ONLY=qwen4-q8,flashnext-v31 → run only these model slots (default: all cached)
 #   STAGES=llama-bench,server,mtp-sweep  (default: all)
 #   FORCE=1                 → run despite stray llama-* procs (unsafe)
 #   CTX=131072              → default --ctx-size; a registry slot may lower it
@@ -79,12 +79,8 @@ hf_resolve() {
 # their own folder). Pass shard 00001 — llama.cpp opens the rest itself.
 # ---------------------------------------------------------------------------
 MODELS='
-qwen38-mtp-q8: models--ggml-org--Qwen3.8-27B-GGUF               : Qwen3.8-27B-Q8_0.gguf               : dense : 1 : mtp-Qwen3.8-27B-Q8_0.gguf : - : Qwen3.8-27B Q8_0
-qwen38-q8    : models--unsloth--Qwen3.8-27B-GGUF                : Qwen3.8-27B-UD-Q8_K_XL.gguf         : dense : 0 : - : - : Qwen3.8-27B UD-Q8_K_XL
-flashnext-iq3: models--unsloth--Qwen3.8-Flash-Next-GGUF : UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00003.gguf : moe : 1 : MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf : - : Qwen3.8-Flash-Next UD-IQ3_XXS
 flashnext-v31: models--unsloth--Qwen3.8-Flash-Next-GGUF : UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf : moe : 1 : MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf : - : Qwen3.8-Flash-Next v3.1 UD-IQ3_XXS
 qwen4-q8     : models--ggml-org--Qwen4-35B-A3B-GGUF : Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf : moe : 1 : mtp-Qwen4-35B-A3B-Q8_0.gguf : - : Qwen4-35B-A3B Q8_0
-flashnext-gsq: models--ISTA-DASLab--Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF : IQ1_M/Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M-00001-of-00002.gguf : moe : 1 : models--unsloth--Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf : - : Qwen3.8-Flash-Next-GSQ-RCO-Coder IQ1_M
 '
 
 # Filter by ONLY= if set.

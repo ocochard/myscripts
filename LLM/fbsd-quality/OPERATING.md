@@ -90,13 +90,13 @@ Safe by construction — each bench process isolates the three things that would
 otherwise collide:
 
 ```sh
-# framework (FreeBSD)
-sudo python3 bench.py --model qwen38-mtp --api-base http://192.168.100.7:8080/v1 \
-     --disk /zroot/vm/fbsdq.img --src /usr/src --agent-user olivier &
+# frwk-bsd (FreeBSD); $FW_URL is its llama-server, e.g. http://<host>:8080/v1
+sudo python3 bench.py --model Qwen4-35B-A3B-Q8_0-MTP --api-base $FW_URL \
+     --disk /zroot/vm/fbsdq.img --src /usr/src --agent-user fbsdq &
 
-# framework2 (Ubuntu)
-sudo python3 bench.py --model flashnext --api-base http://192.168.100.8:8080/v1 \
-     --disk /zroot/vm/fbsdq.img --src /usr/src --agent-user olivier &
+# frwk-linux (Ubuntu)
+sudo python3 bench.py --model Qwen3.8-Flash-Next-UD-IQ3_XXS-v3.1-MTP --api-base $FW2_URL \
+     --disk /zroot/vm/fbsdq.img --src /usr/src --agent-user fbsdq &
 ```
 
 | shared resource | how it is isolated |

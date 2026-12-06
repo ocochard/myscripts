@@ -57,8 +57,7 @@ build/bin/llama-server --host 0.0.0.0 \
 ```
 
 On the Strix Halo hosts, `llmsrv.sh` wraps the tuned recipes; pick a slot with
-`MODEL=qwen4` (default) or `MODEL=flashnext` (`./llmsrv.sh --help` lists the
-slots for earlier models):
+`MODEL=qwen4` (default) or `MODEL=flashnext`:
 ```
 HOST=0.0.0.0 ./llmsrv.sh
 ```

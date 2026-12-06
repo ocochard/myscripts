@@ -28,15 +28,16 @@
 #
 # Usage:
 #   sudo ./swap-run.sh <slot> [ctx]
-#     slot: an llmsrv.sh MODEL= slot (qwen38-mtp | qwen38-q8 | flashnext)
+#     slot: an llmsrv.sh MODEL= slot (qwen4 | flashnext)
 #     ctx:  --ctx-size for BOTH endpoints (default: leave llmsrv's own value)
+#   FW1_IP / FW2_IP (required): addresses of frwk-bsd / frwk-linux
 set -eu
 
 SLOT=${1:?usage: $0 <llmsrv-slot> [ctx]}
 CTX_ARG=${2:-}
 
-FW1_IP=${FW1_IP:-192.168.100.7}    # framework  — FreeBSD
-FW2_IP=${FW2_IP:-192.168.100.8}    # framework2 — Ubuntu
+FW1_IP=${FW1_IP:?set FW1_IP to the address of framework (FreeBSD)}
+FW2_IP=${FW2_IP:?set FW2_IP to the address of framework2 (Ubuntu)}
 HERE=$(cd -- "$(dirname -- "$0")" && pwd)
 DISK=${DISK:-/zroot/vm/fbsdq.img}
 SRC=${SRC:-/usr/src}
@@ -109,17 +110,17 @@ cd "$HERE"
 env LOGDIR="$HERE/logs" ./run.sh \
 	--backend openai --api-base "http://$FW1_IP:8080/v1" \
 	--model "$mid1" --api-key none \
-	--disk "$DISK" --src "$SRC" --src-mode ro --agent-user olivier \
+	--disk "$DISK" --src "$SRC" --src-mode ro --agent-user fbsdq \
 	--reps 1 --max-steps 30 --run-id "swap-${SLOT}-freebsd" \
-	> /tmp/swap-freebsd.out 2>&1 &
+	> /dev/null 2>&1 &
 sleep 8
 env LOGDIR="$HERE/logs" ./run.sh \
 	--backend openai --api-base "http://$FW2_IP:8080/v1" \
 	--model "$mid2" --api-key none \
-	--disk "$DISK" --src "$SRC" --src-mode ro --agent-user olivier \
+	--disk "$DISK" --src "$SRC" --src-mode ro --agent-user fbsdq \
 	--reps 1 --max-steps 30 --run-id "swap-${SLOT}-ubuntu" \
-	> /tmp/swap-ubuntu.out 2>&1 &
+	> /dev/null 2>&1 &
 
 echo "==> started. run_ids: swap-${SLOT}-freebsd / swap-${SLOT}-ubuntu"
-echo "    tail -f /tmp/swap-freebsd.out /tmp/swap-ubuntu.out"
+echo "    logs: $HERE/logs/ (run.sh tees there; root-only, read with sudo)"
 wait

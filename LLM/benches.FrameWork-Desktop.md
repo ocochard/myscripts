@@ -47,12 +47,9 @@ Total TPS on the ~4 k coding prompt, llama.cpp b13007, `llmsrv.sh` defaults
 | Recipe (`MODEL=`)  | Model                                   | Total TPS, MTP N=2 | Draft acceptance | Notes |
 |--------------------|-----------------------------------------|-------------------:|-----------------:|-------|
 | **`qwen4`** ★      | Qwen4-35B-A3B Q8_0 + MTP head           | **51.6 / 50.1**    | 0.63 / 0.62      | 49.0 GB + 2.0 GB head. `fbsd-quality` 11/15. Runs `~/llama.cpp-b13007`. |
-| `flashnext`        | Qwen3.8-Flash-Next UD 3.1 UD-IQ3_XXS + MTP head | 45.0 / 46.1 | 0.78 / 0.80  | 83.6 GB + 4.1 GB head. `fbsd-quality` 11 of 14 valid (v1.0.0). Not cached. |
+| `flashnext`        | Qwen3.8-Flash-Next UD 3.1 UD-IQ3_XXS + MTP head | 45.0 / 46.1 | 0.78 / 0.80  | 83.6 GB + 4.1 GB head. `fbsd-quality` 11 of 14 valid (v1.0.0). Not cached. Runs `~/llama.cpp-b13007`. |
 
-★ = recommended and the `llmsrv.sh` default. `llmsrv.sh` still has slots
-for earlier models (`flashnext-abl`, `flashnext-gsq`, `qwen38-mtp`,
-`qwen38-q8`); they were benched on v1.0.0 only, and their files are not
-cached.
+★ = recommended and the `llmsrv.sh` default.
 
 ## Recommended runtime config
 
@@ -284,7 +281,7 @@ For anyone serving `MODEL=flashnext`:
   table is its own shard `-00004-of-00004`). Against the earlier 3-shard
   upload it raised draft acceptance at every N (0.81 vs 0.72-0.73 at N=2 on
   v1.0.0), spec-off speed was unchanged, and `fbsd-quality` gave 11 of 14
-  valid attempts vs 10/15. `UD=3` serves the earlier upload.
+  valid attempts vs 10/15.
 - **Use the self-contained MTP head** (re-uploaded 2026-10-05, 4 137 429 120 B,
   md5 `06f833bea518d9e7e4050d47806a42fa`). The `shared-` heads fail
   (`tensor 'token_embd.weight' not found`), and the pre-2026-10-05 upload
