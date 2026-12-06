@@ -1,13 +1,21 @@
 # FreeBSD drm-kmod Vulkan — large-model load limit on Strix Halo
 
+> **Status (2026-12-06): the ~30 GB limit this document concludes is
+> superseded.** With Mesa 26 and `hw.amdgpu.gttsize=120000`, frwk-bsd runs
+> Qwen3.8-Flash-Next UD-IQ3_XXS (83.6 GB + 4.1 GB MTP head) and served a
+> 93.7 GB UD-IQ4_XS with its MTP head for over an hour with 0 faults (see
+> [../../LLM/benches.FrameWork-Desktop.md](../../LLM/benches.FrameWork-Desktop.md)).
+> The 106 GB MiMo load below was not re-tested, so whether that hang is fixed
+> is unknown. The `llmsrv.sh` slots this investigation used no longer exist.
+
 Investigation of a load-time hang when trying to run a 106 GB GGUF model
 (`jedisct1/MiMo-V2.5-coder-Q2-v2`, 309 B params MoE, Q2_K_S) through
 `llama-server --device Vulkan0` on FreeBSD 16.0-CURRENT with the
 `ocochard/drm-kmod` `strix` branch and Mesa 25.2.8 RADV.
 
 The host has 128 GB UMA LPDDR5x; the model is 106 GB on disk. Same hardware
-running Ubuntu loads larger models without issue (see `MODEL=big` =
-Qwen3.5-397B-A17B IQ2_XXS in `LLM/llmsrv.sh`). This document records what
+running Ubuntu loads larger models without issue (it served
+Qwen3.5-397B-A17B IQ2_XXS, 130+ GB on disk). This document records what
 went wrong on FreeBSD, how it was diagnosed, and the options for fixing or
 working around it.
 
@@ -112,7 +120,7 @@ allocations contend with the eviction, creating a livelock.
 
 This is consistent with the observation that smaller models (≤30 GB) load
 fine on this exact stack, and that the same hardware running Ubuntu
-(`framework2`) loads `MODEL=big` (Qwen3.5-397B-A17B, 130+ GB on disk) without
+(`framework2`) loads Qwen3.5-397B-A17B IQ2_XXS (130+ GB on disk) without
 issue.
 
 ## What a fix would mean
@@ -160,10 +168,9 @@ Look for:
   regular mmap; no TTM at all. Slow but proves the model itself is loadable
   on the host.
 - **Stay within the working-set limit**: ≤30 GB models load fine on this
-  stack. `MODEL=moe` / `moe-q8` in `LLM/llmsrv.sh` is the sweet spot.
-- **Use Linux for the big models**: `framework2` already runs
-  `MODEL=big` / `MODEL=med`. Use FreeBSD for what fits, Linux for what
-  doesn't.
+  stack.
+- **Use Linux for the big models**: `framework2` already serves the 130+ GB
+  ones. Use FreeBSD for what fits, Linux for what doesn't.
 - **Larger BIOS UMA carve-out**: counterintuitive, but a *bigger* VRAM
   region gives TTM a real "VRAM" pool to fault into without going through
   GTT/shmem. The trade-off is severe: `LLM/benches.FrameWork-Desktop.md`
@@ -189,12 +196,9 @@ capability on FreeBSD.
 
 ## Pragmatic recommendation
 
-The Framework Desktop's value on FreeBSD is the ~6–31 % PP speedup on
-dense models that fit comfortably (per
-`LLM/benches.FrameWork-Desktop.md`), not the ability to load
-100+ GB models. For those, the same hardware running Ubuntu is the right
-tool, and `LLM/llmsrv.sh` already auto-routes them there via
-`MODEL=big` / `MODEL=med` which are gated to `OS = Linux`.
+The Framework Desktop's value on FreeBSD is its PP lead on models that fit
+comfortably, not the ability to load 100+ GB models. For those, the same
+hardware running Ubuntu is the right tool.
 
 Treat ~30 GB as the comfortable upper bound for Vulkan models on
 FreeBSD + drm-kmod until / unless this is fixed upstream.
