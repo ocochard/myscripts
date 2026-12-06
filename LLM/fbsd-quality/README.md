@@ -19,14 +19,15 @@ then cost.
 | 1 | claude-opus-4-5 | — | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 | PASS | **6/6** | 99 | reference; 1 rep per tier |
 | 2 | Qwen3.8-Flash-Next | UD-IQ3_XXS | 3/3 | 3/3 | 3/3 | 1/3 | 3/3 | PASS | **14/16** | 1 740 | best local; 17× Opus wall time |
 | 3 | Qwen3.8-Flash-Next (llama.cpp v1.0.0) | UD-IQ3_XXS | 3/3 | 3/3 | 3/3 | 2/3 | 1/3 | not run | **12/15** | 1 199 | fixed harness (`v44`); see below |
-| 4 | Qwen3.8-Flash-Next (Unsloth Dynamic 3.1) | UD-IQ3_XXS | 3/3 | 1/3 | 3/3 | 3/3 | 2/3 | not run | **12/15** | 1 302 | `llmsrv.sh` default (`v46`); A/B with row 5, see below |
-| 5 | Qwen3.8-Flash-Next (Unsloth Dynamic 3) | UD-IQ3_XXS | 2/3 | 2/3 | 3/3 | 2/3 | 1/3 | not run | **10/15** | 1 401 | row 3's files on the current harness (`v47`) |
-| 6 | Qwen3.8-Flash-Next GSQ-RCO Coder | IQ1_M (58 GB) | 2/3 | 3/3 | 2/3 | 2/3 | 0/3 | not run | **9/15** | 1 197 | half the experts pruned (`v45`); see below |
-| 7 | Qwen3.8-27B | Q8_0 MTP | 4/10 | 3/7 | 2/5 | 1/3 | 0/3 | PASS | **10/28** | 1 646 | fewest t6 steps of the locals (36) |
-| 8 | Qwen3.8-27B | UD3.1 UD-Q4_K_XL | 1/3 | 2/3 | 1/3 | 0/3 | 1/3 | not run | **6/15** | 1 600 | no MTP, ~11 t/s; tree 1600031, see below |
-| 9 | Sage-A1.5 35B-A3B | Q8_0 MTP | 0/3 | 0/3 | 2/3 | 1/3 | 0/3 | not run | **3/15** | 408 | ~60 t/s; fails the easy tiers; see below |
-| 10 | Swift-Qwen3.8-27B-Uncensored | Q8_0 | 0/3 | 0/3 | 0/3 | — | — | — | **0/9** | — | abliterated; ignores the spec |
-| 11 | Qwen3-Coder-Next 80B-A3B | UD-Q4_K_XL | 0/3 | 0/3 | 0/3 | — | — | — | **0/9** | — | fastest (0.7 h/sweep) and still zero |
+| 4 | Qwen3.8-Flash-Next (Unsloth Dynamic 3.1) | UD-IQ3_XXS | 3/3 | 1/3 | 3/3 | 3/3 | 1/2 | not run | **11/14** | 1 302 | `llmsrv.sh` default (`v46`); one void t5 attempt; A/B with row 6, see below |
+| 5 | Qwen4-35B-A3B | Q8_0 MTP | 3/3 | 2/3 | 3/3 | 2/3 | 1/3 | not run | **11/15** | 821 | `v49`, llama.cpp b13007, agent user `fbsdq`; see below |
+| 6 | Qwen3.8-Flash-Next (Unsloth Dynamic 3) | UD-IQ3_XXS | 2/3 | 2/3 | 3/3 | 2/3 | 1/3 | not run | **10/15** | 1 401 | row 3's files on the current harness (`v47`) |
+| 7 | Qwen3.8-Flash-Next GSQ-RCO Coder | IQ1_M (58 GB) | 2/3 | 3/3 | 2/3 | 2/3 | 0/3 | not run | **9/15** | 1 197 | half the experts pruned (`v45`); see below |
+| 8 | Qwen3.8-27B | Q8_0 MTP | 4/10 | 3/7 | 2/5 | 1/3 | 0/3 | PASS | **10/28** | 1 646 | fewest t6 steps of the locals (36) |
+| 9 | Qwen3.8-27B | UD3.1 UD-Q4_K_XL | 1/3 | 2/3 | 1/3 | 0/3 | 1/3 | not run | **6/15** | 1 600 | no MTP, ~11 t/s; tree 1600031, see below |
+| 10 | Sage-A1.5 35B-A3B | Q8_0 MTP | 0/3 | 0/3 | 2/3 | 1/3 | 0/3 | not run | **3/15** | 408 | ~60 t/s; fails the easy tiers; see below |
+| 11 | Swift-Qwen3.8-27B-Uncensored | Q8_0 | 0/3 | 0/3 | 0/3 | — | — | — | **0/9** | — | abliterated; ignores the spec |
+| 12 | Qwen3-Coder-Next 80B-A3B | UD-Q4_K_XL | 0/3 | 0/3 | 0/3 | — | — | — | **0/9** | — | fastest (0.7 h/sweep) and still zero |
 
 Tier 6 is `--reps 1` for every model, so it is reported PASS/— rather than as a
 rate.
@@ -44,7 +45,7 @@ stalls without writing a file at all in a third of runs. Neither is usable for
 agent work.
 
 **Qwen3.8-27B UD3.1 Q4_K_XL** (run-id `v38-q38-ud31-q4`, 2026-11-12) is the
-same model as row 7 at half the bits, without MTP. It ranks below row 7 on t6
+same model as row 8 at half the bits, without MTP. It ranks below row 8 on t6
 alone, which it did not run: on t1-t5 both clear four tiers, and 6/15 against
 10/28 is within noise. It traded t4 (0/3) for t5 (1/3, which the Q8 model never
 cleared). 8 of its 9 failures are `no_progress` with no source file written:
@@ -53,7 +54,7 @@ and the same tier flipped between reps (t1, t2). The ninth (t3 rep 2) is a
 client timeout: one reply ran past the 1800 s request limit, so it is scored
 `harness`. Not directly comparable to the older rows: the tree moved from
 `__FreeBSD_version` 1600022 to 1600031 (new guest image
-`fbsdq-1600031.img`), and the harness gained the symbol checks after row 7's
+`fbsdq-1600031.img`), and the harness gained the symbol checks after row 8's
 early runs.
 
 **Sage-A1.5 Q8_0** (InternScience, the Agents-A1 successor; run-id
@@ -67,12 +68,12 @@ not transfer to this bench. Sampling is the Qwen thinking preset (temp 0.6,
 top-p 0.95, top-k 20, no presence penalty), **not** the model card's temp 1.0 +
 presence penalty 1.5: a first attempt with the card's values (`v39`, aborted,
 no rows) produced degenerate text (fused words, dropped articles, invented
-APIs). Same tree and image as row 8. Served on llama.cpp v1.0.0 with the
+APIs). Same tree and image as row 9. Served on llama.cpp v1.0.0 with the
 GGUF's embedded MTP head at N=3.
 
 **Qwen3.8-Flash-Next on llama.cpp v1.0.0** (run-id `v44-flashnext-tcfix`,
 2026-11-16) is row 2's model on mainline v1.0.0 with the self-contained Q8_0
-MTP head (`MODEL=flashnext UD=3`), same image as rows 8-9 on a
+MTP head (`MODEL=flashnext UD=3`), same image as rows 9-10 on a
 newer tree (`6871285f194d`, still 1600031). 12/15, every tier passed at least
 once. The t4 failure is a real guest panic (general protection fault at
 `kldload`); the two t5 failures are `no_progress`. Its first run (`v41`,
@@ -93,13 +94,25 @@ the two IQ3_XXS uploads: Unsloth re-quantized it on 2026-11-04, and row 3
 used the earlier upload. Both rows ran back to back against one endpoint
 (`llmsrv.sh MODEL=flashnext` on frwk-linux, `UD=3.1` then `UD=3`, same MTP
 head), with the same harness, image and tree (`d34baf1b5ca0`, still
-1600031). 3.1 scored 12/15 against 10/15 and cleared all five tiers in
-both; it lost t2 twice (`wrong_output`), 3 lost t5 twice and t1 once
-(`no_progress`) and t4 once (a guest panic). Two passes in 15 attempts per
+1600031). 3.1 passed 11 of 14 valid attempts against 10/15 and cleared all
+five tiers in both; it lost t2 twice (`wrong_output`), 3 lost t5 twice and
+t1 once (`no_progress`) and t4 once (a guest panic). 3.1's t5 rep 3 pass is
+void: the agent read a t5 solution an earlier run had left in `/tmp` (see
+the leak note in [OPERATING.md](OPERATING.md)). One pass in 15 attempts per
 arm is within noise, but nothing points to a regression, and 3.1 also
 drafts better under MTP (see `../benches.FrameWork-Desktop.md`), so it is
-the `llmsrv.sh` default. Row 5 scores below row 3 with the same files:
+the `llmsrv.sh` default. Row 6 scores below row 3 with the same files:
 that gap is run-to-run noise plus the harness and tree changes since `v44`.
+
+**Qwen4-35B-A3B Q8_0** (ggml-org, run-id `v49-qwen4-q8`, 2026-12-05) is the
+Flash-Next architecture at 35B/3B active, served by `llmsrv.sh MODEL=qwen4`
+on llama.cpp b13007 (frwk-linux, MTP N=2), same image and tree as rows 4
+and 6. 11/15, every tier passed at least once; all four failures are
+`no_progress`. Median `model_s` 821 against 1 302 for row 4, and the sweep
+took 3 h 46 min against ~6 h 20 min. It is the first run as the dedicated
+agent user `fbsdq`: an earlier attempt as `olivier` (`v48`) was discarded
+after the model, stuck on a failed build, read `tasks.py` and earlier runs'
+output in `/tmp`. Compared with row 4, the build differs (b13007 vs v1.0.0).
 
 **Qwen3.8-Flash-Next GSQ-RCO Coder** (ISTA-DASLab, run-id
 `v45-flashnext-gsq`, 2026-11-22) is row 3's model with half the routed

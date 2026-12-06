@@ -39,6 +39,9 @@ Environment variables:
                 (ggml-org). Speculative decoding; v1.0.0: 17.0-17.4 t/s
                 decode, acceptance ~0.52-0.55. Draft path still unverified
                 on FreeBSD/Mesa 26. See the slot comment.
+  MODEL=qwen4
+                EXPERIMENTAL. Qwen4-35B-A3B Q8_0 (ggml-org, 49.0 GB) + its
+                Q8_0 MTP head. Needs llama.cpp >= b13007 (LLAMA_DIR=...).
   MODEL=flashnext-gsq
                 EXPERIMENTAL. ISTA-DASLab GSQ-RCO Coder (58.4 GB, half the
                 experts pruned) + borrowed unsloth MTP head. SPEC=0 = no MTP.
@@ -332,6 +335,32 @@ case "${MODEL}" in
       model_extra="${model_extra} --lora ${lora}"
     fi
     ;;
+  qwen4)
+    # EXPERIMENTAL. Qwen4-35B-A3B: the Flash-Next architecture (`qwen4exp`)
+    # at 35B/3B active + a 20B n-gram table (IQ4_NL) and a 1-layer MTP head.
+    # ggml-org Q8_0, 3 shards, 49.0 GB, plus the 2.0 GB Q8_0 sidecar head.
+    # Needs llama.cpp with #33626 (qwen4 vocab and chat parser) and the
+    # qwen4exp MTP fixes #33702/#33778: b13007 or newer, so point LLAMA_DIR
+    # at such a build. SPEC=0 runs it spec-off.
+    hf_repo="ggml-org/Qwen4-35B-A3B-GGUF"
+    hf_file="Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf"
+    hf_dir="${HF_HUB}/models--ggml-org--Qwen4-35B-A3B-GGUF"
+    model=$(hf_resolve "${hf_dir}" "${hf_file}")
+    alias="Qwen4-35B-A3B-Q8_0"
+    warmup_flag=""
+    [ "${OS}" = "FreeBSD" ] && nohost_flag=""
+    if [ "${SPEC:-1}" = "1" ]; then
+      draft=$(hf_resolve "${hf_dir}" "mtp-Qwen4-35B-A3B-Q8_0.gguf")
+      if [ -z "${draft}" ] || [ ! -e "${draft}" ]; then
+        echo "mtp-Qwen4-35B-A3B-Q8_0.gguf not cached; fetch it or run SPEC=0" >&2
+        exit 1
+      fi
+      alias="${alias}-MTP"
+      model_extra="--model-draft ${draft} --spec-type draft-mtp --spec-draft-n-max 2"
+    fi
+    # Same lazy n-gram table as flashnext: read it into RAM on FreeBSD.
+    [ "${OS}" = "FreeBSD" ] && model_extra="${model_extra} --load-mode none --lazy-mode off"
+    ;;
   flashnext-gsq)
     # EXPERIMENTAL. ISTA-DASLab GSQ-RCO Coder: Flash-Next with half the routed
     # experts pruned (256/512 kept, 10 active) and the rest at ~3.5 bpw.
@@ -371,7 +400,7 @@ case "${MODEL}" in
     [ "${OS}" = "FreeBSD" ] && nohost_flag=""
     ;;
   *)
-    echo "unknown MODEL='${MODEL}' (use qwen38-mtp|qwen38-q8|flashnext|flashnext-abl|flashnext-gsq)" >&2; exit 1 ;;
+    echo "unknown MODEL='${MODEL}' (use qwen38-mtp|qwen38-q8|flashnext|flashnext-abl|flashnext-gsq|qwen4)" >&2; exit 1 ;;
 esac
 
 # If the file isn't in the HF cache, hand off to llama-server's -hf/-hff so it

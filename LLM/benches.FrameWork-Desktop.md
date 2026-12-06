@@ -22,8 +22,13 @@ the same build; see
   at Unsloth Dynamic 3.1 UD-IQ3_XXS (83.6 GB) + self-contained Q8_0 MTP head
   at N=2: 42.9 / 40.6 Total TPS (FreeBSD / Ubuntu) at ~4 k and
   `--ctx-size 131072`, draft acceptance 0.81. The 3.1 upload drafts 4-12 %
-  faster than the earlier one and scored 12/15 vs 10/15 on `fbsd-quality`;
+  faster than the earlier one and passed 11 of 14 valid attempts vs 10/15 on
+  `fbsd-quality`;
   see [Unsloth Dynamic 3.1 vs 3](#unsloth-dynamic-31-vs-3-2026-12-04-flashnext).
+- **Qwen4-35B-A3B (`MODEL=qwen4`, llama.cpp b13007)** is the same architecture
+  at 35B/3B active, 51 GB at Q8_0 with its MTP head: 2-2.2× Flash-Next's
+  prefill, 51.6 / 50.1 Total TPS at N=2, and 11/15 on `fbsd-quality`, level
+  with Flash-Next. See [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-05-qwen4).
 - **Dense alternatives: Qwen3.8-27B.** `qwen38-mtp` (Q8_0 + sidecar MTP head)
   decodes at ~17 t/s; `qwen38-q8` (UD-Q8_K_XL, no MTP) at ~7 t/s and is the
   DaemonDocs doc-accuracy recipe and the no-MTP fallback.
@@ -54,6 +59,7 @@ Decode t/s on one coding prompt, llama.cpp v1.0.0, `llmsrv.sh` defaults
 | **`flashnext`** ★  | Qwen3.8-Flash-Next UD 3.1 UD-IQ3_XXS + MTP N=2 | **42.9 / 40.6** (total TPS) | 0.81 | 125B `qwen4exp`, 83.6 GB. Fastest recipe here. `llmsrv.sh` default and `USAGE=coding`; `UD=3` serves the earlier upload. |
 | `qwen38-mtp`       | Qwen3.8-27B Q8_0 + sidecar MTP Q8_0 head   | 17.0 / 17.4      | 405/774, 411/749 | Dense. |
 | `qwen38-q8`        | Qwen3.8-27B UD-Q8_K_XL, no MTP             |  7.3 / 7.2       | n/a              | DaemonDocs doc-accuracy recipe; fallback when MTP misbehaves. `USAGE=doc`. |
+| `qwen4`            | Qwen4-35B-A3B Q8_0 + MTP N=2 (b13007)       | 51.6 / 50.1 (total TPS) | 0.63 / 0.62 | 49.0 GB + 2.0 GB head. Needs llama.cpp b13007 (`LLAMA_DIR`). 2-2.2× the prefill, `fbsd-quality` 11/15. |
 | `flashnext-gsq`    | Flash-Next GSQ-RCO Coder IQ1_M + borrowed MTP N=2 | 41.7 (total TPS) / not run | 0.81 | 58 GB, half the experts pruned. Faster, scores 9/15 vs 12/15 on `fbsd-quality`. Experimental. |
 | _(no slot)_        | Qwen3.8-Flash-Next UD-IQ4_XS               | n/a              | n/a              | 93.7 GB. Loads only with a raised GTT aperture; on Linux that aperture panicked the kernel. Use IQ3_XXS. |
 
@@ -61,7 +67,8 @@ Decode t/s on one coding prompt, llama.cpp v1.0.0, `llmsrv.sh` defaults
 `USAGE=doc` → `qwen38-q8`.
 
 Agentic quality (`fbsd-quality`, run `v46`): Flash-Next UD 3.1 on v1.0.0
-scored 12/15 (t1 3/3, t2 1/3, t3 3/3, t4 3/3, t5 2/3), median `model_s`
+passed 11 of 14 valid attempts (t1 3/3, t2 1/3, t3 3/3, t4 3/3, t5 1/2; one t5
+pass is void because the agent read a leftover solution), median `model_s`
 1 302; the earlier upload scored 10/15 in the same session (`v47`). Details
 in [fbsd-quality/README.md](fbsd-quality/README.md).
 
@@ -305,8 +312,8 @@ frwk-bsd:
 N=2 is the peak, or within the noise of N=3, on both hosts and both uploads
 in the v1.0.0 sweeps below.
 
-Agentic quality on v1.0.0: `fbsd-quality` run `v46` (UD 3.1) scored 12/15
-and `v47` (UD 3) 10/15 (see
+Agentic quality on v1.0.0: `fbsd-quality` run `v46` (UD 3.1) passed 11 of
+14 valid attempts and `v47` (UD 3) 10/15 (see
 [fbsd-quality/README.md](fbsd-quality/README.md)).
 
 Quant selection is forced by memory, and the ceiling is **the GTT aperture, not
@@ -376,9 +383,10 @@ on (+9-12 % at N=2-3). N=3 beats N=2 by 1.4-2.2 %, inside the noise, so N=2
 stays the recipe.
 
 Agentic quality, `fbsd-quality` t1-t5 × 3 reps, both arms served from
-frwk-linux back to back with the same harness and tree: UD 3.1 scored 12/15
-(`v46`), UD 3 10/15 (`v47`). With 15 attempts per arm that is not a
-significant difference, but nothing points to a regression.
+frwk-linux back to back with the same harness and tree: UD 3.1 passed 11 of
+14 valid attempts (`v46`; its t5 rep 3 pass is void, the agent read a t5
+solution an earlier run had left in `/tmp`), UD 3 10/15 (`v47`). That is not
+a significant difference, but nothing points to a regression.
 
 5 of 14 FreeBSD MTP server starts failed: UD 3 at N=5, N=2, N=3 (three in
 a row) and N=2 after a reboot, UD 3.1 at N=2. dmesg logged the Mesa-26 CPC
@@ -681,6 +689,69 @@ the figure to quote.** `mem_info_gtt_total` says 125.8 GB and
   `llamacpp:spec_decode_num_{draft,accepted}_tokens_total` (and
   `..._per_pos_total`). The server's log line ends with `mean len = N`, so a
   naive `$NF` parse silently reports mean length as the acceptance ratio.
+
+## Qwen4-35B-A3B, 2026-12-05 (`qwen4`)
+
+`Qwen/Qwen4-35B-A3B` (released 2026-12-04) is the Flash-Next architecture
+scaled down: arch `qwen4exp`, 35B total / 3B active, 256 experts (8 routed +
+1 shared), 40 layers of the same Gated DeltaNet / Qwen Sparse Attention
+layout, a 10 M-entry n-gram table (20B params) and a 1-layer MTP head. Native
+context 1 048 576. Files: `ggml-org/Qwen4-35B-A3B-GGUF` revision `d41263c4`,
+Q8_0 in 3 shards (49.0 GB, n-gram table at IQ4_NL) plus
+`mtp-Qwen4-35B-A3B-Q8_0.gguf` (2.0 GB).
+
+It needs llama.cpp with #33626 (`model: qwen4`, tokenizer and chat parser,
+merged 2026-12-03); the `qwen4exp` MTP fixes #33702 and #33778 landed on
+2026-12-05. These numbers use b13007 (`8f50b1db9`), built in its own
+worktree on both hosts; `llmsrv.sh MODEL=qwen4` needs
+`LLAMA_DIR=~/llama.cpp-b13007`. On frwk-linux the LunarG SDK build needs
+`-DCMAKE_PREFIX_PATH=<sdk>/x86_64` for `SPIRV-Headers`, new since v1.0.0.
+
+Method: `bench-all.sh ONLY=flashnext-v31,qwen4-q8 MTP_NS="2 3 4 5"
+LOAD_FLAGS="--load-mode none --lazy-mode off"`, both models on b13007, same
+FreeBSD boot as the UD 3.1 A/B above. Formatted FreeBSD / Ubuntu.
+
+**llama-bench, pp4096 / tg128:**
+
+| depth | Flash-Next v3.1 PP | Qwen4 PP | Flash-Next v3.1 TG | Qwen4 TG |
+|------:|-------------------:|---------:|-------------------:|---------:|
+| 0     | 568.6 / 530.6 | **1240.0 / 1177.9** | 32.87 / 31.41 | **44.41 / 43.19** |
+| 8192  | 514.3 / 465.2 | **1117.8 / 1003.6** | 31.49 / 30.04 | **42.78 / 42.12** |
+| 32768 | 422.5 / 364.8 | **835.2 / 705.1**   | 30.03 / 28.79 | **40.08 / 38.82** |
+
+**`llama-server` + `bench_model.py`, spec-off:**
+
+| prompt | Flash-Next v3.1 TTFT, Total TPS | Qwen4 TTFT, Total TPS |
+|---|---|---|
+| ~4 k  | 8.2 / 8.8 s, 31.1 / 29.7 | **3.5 / 3.7 s, 42.5 / 41.6** |
+| ~32 k | 72.7 / 80.1 s, 29.2 / 27.9 | **31.3 / 35.3 s, 39.4 / 37.7** |
+
+**MTP sweep at ~4 k, Total TPS (draft acceptance):**
+
+| N | Flash-Next v3.1 FreeBSD | Flash-Next v3.1 Ubuntu | Qwen4 FreeBSD | Qwen4 Ubuntu |
+|--:|---|---|---|---|
+| 2 | 45.0 (0.78) | 46.1 (0.80) | **51.6** (0.63) | **50.1** (0.62) |
+| 3 | 43.4 (0.65) | 42.8 (0.68) | 50.6 (0.51) | 47.7 (0.52) |
+| 4 | 44.4 (0.60) | 44.1 (0.65) | 44.8 (0.36) | 40.0 (0.39) |
+| 5 | 44.7 (0.59) | 38.3 (0.52) | 39.1 (0.29) | 36.1 (0.31) |
+
+Qwen4's head lands fewer drafts, so MTP adds only +21 % (Flash-Next: +45-55
+%), and N=5 is slower than spec-off. N=2 is its peak on both hosts.
+
+Agentic quality, `fbsd-quality` t1-t5 × 3 reps (`v49`, frwk-linux, agent
+user `fbsdq`): 11/15, every tier passed at least once, median `model_s` 821
+against Flash-Next v3.1's 1 302, and 3 h 46 min for the sweep against ~6 h
+20 min. Flash-Next v3.1 passed 11 of 14 valid attempts on v1.0.0, so the two
+are level within noise.
+
+b13007 also speeds up Flash-Next v3.1 against v1.0.0: MTP N=2 42.9 → 45.0
+(FreeBSD) and 40.6 → 46.1 (Ubuntu), FreeBSD pp4096 at d=32768 343 → 422. All
+10 FreeBSD MTP server starts on b13007 came up, against 9 of 14 on v1.0.0;
+too few to call the CPC fault fixed.
+
+Verdict: on this hardware Qwen4 matches Flash-Next's agentic score at 2-2.2×
+the prefill, 9-15 % more MTP decode and 58 % of the memory. It is not the
+`llmsrv.sh` default because it needs the newer llama.cpp build.
 
 ## Qwen3.8-27B: `qwen38-mtp` and `qwen38-q8`
 

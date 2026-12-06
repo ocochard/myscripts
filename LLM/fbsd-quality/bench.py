@@ -16,6 +16,7 @@ results.jsonl), plus a summary table on stdout.
 import argparse
 import json
 import os
+import pwd
 import re
 import shutil
 import subprocess
@@ -1867,6 +1868,9 @@ def run_one(task, model_id, api_base, api_key, disk, root_dir, max_steps,
             snippet_timeout=180, src_baseline=None, agent_type="code"):
     """One attempt at one task. Returns a result dict."""
     workdir = os.path.join(root_dir, task["id"])
+    _quarantine_agent_leftovers(
+        agent_user, os.path.join(root_dir, ".agent-leftovers",
+                                 f"before-{task['id']}-rep{rep}"))
     shutil.rmtree(workdir, ignore_errors=True)
     os.makedirs(workdir, exist_ok=True)
     if agent_user:
@@ -2077,6 +2081,36 @@ def _dump_trace(agent, path):
         return True
     except OSError:
         return False
+
+
+def _quarantine_agent_leftovers(agent_user, dest):
+    """Move what the agent user left in /tmp, /var/tmp and its home to dest.
+
+    Agents build scratch copies outside their workdir, and with one agent user
+    for every attempt a later attempt could read an earlier one's solution
+    there. Only for a dedicated agent user: never sweep the files of the
+    person who started the bench.
+    """
+    if os.geteuid() != 0 or agent_user in (None, os.environ.get("SUDO_USER")):
+        return
+    pw = pwd.getpwnam(agent_user)
+    # A reused uid can own older files; only what is newer than the agent
+    # account (its home's birth time) can be an attempt's leftover.
+    born = getattr(os.stat(pw.pw_dir), "st_birthtime", 0)
+    found = []
+    for top in ("/tmp", "/var/tmp", pw.pw_dir):
+        if not os.path.isdir(top) or top == "/":
+            continue
+        for e in os.scandir(top):
+            st = e.stat(follow_symlinks=False)
+            if st.st_uid == pw.pw_uid and \
+                    getattr(st, "st_birthtime", st.st_mtime) >= born:
+                found.append(e.path)
+    if not found:
+        return
+    os.makedirs(dest, mode=0o700, exist_ok=True)
+    for path in found:
+        shutil.move(path, os.path.join(dest, path.strip("/").replace("/", "_")))
 
 
 def _hide_from_agent(path, mode=0o700):

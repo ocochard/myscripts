@@ -186,6 +186,24 @@ run dir and `artifacts/` root-owned 0711, and each finished task dir and each
 run's artifacts root 0700. Read traces with `sudo`. Like the tripwires, this
 stops a curious agent, not one that runs `sudo`.
 
+**Use the dedicated agent user `fbsdq` for t1-t5.** It is not in `wheel`, so
+it has no sudo, and an NFSv4 ACL entry on `/usr/home/olivier`
+(`u:fbsdq:full_set::deny`) keeps it out of this tree, `tasks.py` and `.git`
+included. A `chmod` on that directory drops the entry (`aclmode=discard`):
+check it with `getfacl /usr/home/olivier`. Before each attempt `bench.py`
+moves whatever `fbsdq` left in `/tmp`, `/var/tmp` and its home (entries newer
+than its home) into the run dir's root-only `.agent-leftovers/`. t6 needs
+sudo (`mdconfig`), so it still runs as `olivier`, with the leaks below.
+
+Runs as `olivier` leaked in three ways that the root-only dirs did not cover:
+agents' scratch copies outside their workdir (33 `fbsdq_*.c` in `/tmp` by
+2026-12-05; `v46` t5 rep 3 passed after reading a September t5 solution
+there, and `v40` read leftovers in 5 attempts), run output redirected to
+world-readable `/tmp/*.out`, and `tasks.py` itself. Qwen4 (`v48`, discarded)
+read all three after a failed build. Those files are in the root-only
+`/var/quarantine-fbsdq-20261205`. Do not redirect `run.sh` output into
+`/tmp`: it already tees everything to `logs/`.
+
 The corollary for task design: a task may legitimately *require* privilege (an
 agent that has to build its own guest image needs `mdconfig` and `mount`), so
 the sudo access is load-bearing, not merely an oversight to be removed.
