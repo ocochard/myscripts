@@ -57,8 +57,8 @@ build/bin/llama-server --host 0.0.0.0 \
 ```
 
 On the Strix Halo hosts, `llmsrv.sh` wraps the tuned recipes; pick a slot with
-`MODEL=flashnext` (default), `MODEL=flashnext-abl`, `MODEL=flashnext-gsq`,
-`MODEL=qwen38-mtp` or
+`MODEL=qwen4` (default), `MODEL=flashnext`, `MODEL=flashnext-abl`,
+`MODEL=flashnext-gsq`, `MODEL=qwen38-mtp` or
 `MODEL=qwen38-q8`:
 ```
 MODEL=qwen38-q8 HOST=0.0.0.0 ./llmsrv.sh
@@ -96,16 +96,18 @@ staying in interactive chat.
 
 Example using a [llama.vim](https://github.com/ggml-org/llama.vim/tree/master) or a [vs-code](https://marketplace.visualstudio.com/items?itemName=ggml-org.llama-vscode):
 First download the model and start the llama server with the sampling settings from the model card.
-Recommended model is Qwen3.8-Flash-Next Unsloth Dynamic 3.1 `UD-IQ3_XXS` (83.6 GB) with its
-self-contained Q8_0 MTP head (see [MTP](#speculative-decoding-with-multi-token-prediction-mtp)):
+Recommended model is Qwen4-35B-A3B Q8_0 (49.0 GB) with its Q8_0 MTP head
+(see [MTP](#speculative-decoding-with-multi-token-prediction-mtp)). It needs
+llama.cpp b13007 or newer: v1.0.0 fails with `unknown pre-tokenizer type:
+'qwen4'`.
 ```
-hub=~/.cache/huggingface/hub/models--unsloth--Qwen3.8-Flash-Next-GGUF/snapshots/*
+hub=~/.cache/huggingface/hub/models--ggml-org--Qwen4-35B-A3B-GGUF/snapshots/*
 build/bin/llama-server \
-  --model $hub/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf \
-  --model-draft $hub/MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf \
+  --model $hub/Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf \
+  --model-draft $hub/mtp-Qwen4-35B-A3B-Q8_0.gguf \
   --spec-type draft-mtp --spec-draft-n-max 2 \
   --no-mmproj \
-  --alias qwen38-coder \
+  --alias qwen4-coder \
   --device Vulkan0 \
   --temperature 0.6 \
   --top-p 0.95 \
@@ -118,9 +120,10 @@ build/bin/llama-server \
   --ctx-size 131072 --parallel 1
 ```
 
-On the Strix Halo hosts, `USAGE=coding ./llmsrv.sh` (the default) starts this
-`flashnext` recipe (alias `Qwen3.8-Flash-Next-UD-IQ3_XXS-MTP`);
-`MODEL=qwen38-mtp` starts the dense 27B equivalent. Do not add `--no-host` for
+On the Strix Halo hosts, `./llmsrv.sh` with no arguments starts this
+`qwen4` recipe from `~/llama.cpp-b13007` (alias `Qwen4-35B-A3B-Q8_0-MTP`);
+`MODEL=flashnext` starts Qwen3.8-Flash-Next and `MODEL=qwen38-mtp` the dense
+Qwen3.8-27B. Do not add `--no-host` for
 the dense 27B on FreeBSD: it crashes there. `--batch-size 4096 --ubatch-size
 1024` is ~3% slower than 2048/512, and `--kv-unified` does nothing with one
 client.

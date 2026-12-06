@@ -18,17 +18,18 @@ the same build; see
 
 ## TL;DR
 
-- **Recommended: `MODEL=flashnext`**, Qwen3.8-Flash-Next (125B/6B-active MoE)
+- **Recommended: `MODEL=qwen4`**, Qwen4-35B-A3B (35B/3B-active MoE, llama.cpp
+  b13007), 51 GB at Q8_0 with its MTP head: 2-2.2× Flash-Next's prefill,
+  51.6 / 50.1 Total TPS (FreeBSD / Ubuntu) at N=2, and 11/15 on
+  `fbsd-quality`, level with Flash-Next. llama.cpp v1.0.0 cannot load it. See
+  [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-05-qwen4).
+- **`MODEL=flashnext`**, Qwen3.8-Flash-Next (125B/6B-active MoE)
   at Unsloth Dynamic 3.1 UD-IQ3_XXS (83.6 GB) + self-contained Q8_0 MTP head
   at N=2: 42.9 / 40.6 Total TPS (FreeBSD / Ubuntu) at ~4 k and
   `--ctx-size 131072`, draft acceptance 0.81. The 3.1 upload drafts 4-12 %
   faster than the earlier one and passed 11 of 14 valid attempts vs 10/15 on
   `fbsd-quality`;
   see [Unsloth Dynamic 3.1 vs 3](#unsloth-dynamic-31-vs-3-2026-12-04-flashnext).
-- **Qwen4-35B-A3B (`MODEL=qwen4`, llama.cpp b13007)** is the same architecture
-  at 35B/3B active, 51 GB at Q8_0 with its MTP head: 2-2.2× Flash-Next's
-  prefill, 51.6 / 50.1 Total TPS at N=2, and 11/15 on `fbsd-quality`, level
-  with Flash-Next. See [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-05-qwen4).
 - **Dense alternatives: Qwen3.8-27B.** `qwen38-mtp` (Q8_0 + sidecar MTP head)
   decodes at ~17 t/s; `qwen38-q8` (UD-Q8_K_XL, no MTP) at ~7 t/s and is the
   DaemonDocs doc-accuracy recipe and the no-MTP fallback.
@@ -56,15 +57,14 @@ Decode t/s on one coding prompt, llama.cpp v1.0.0, `llmsrv.sh` defaults
 
 | Recipe (`MODEL=`)  | Model                                      | Decode t/s       | Draft acceptance | Notes |
 |--------------------|--------------------------------------------|-----------------:|-----------------:|-------|
-| **`flashnext`** ★  | Qwen3.8-Flash-Next UD 3.1 UD-IQ3_XXS + MTP N=2 | **42.9 / 40.6** (total TPS) | 0.81 | 125B `qwen4exp`, 83.6 GB. Fastest recipe here. `llmsrv.sh` default and `USAGE=coding`; `UD=3` serves the earlier upload. |
+| `flashnext`        | Qwen3.8-Flash-Next UD 3.1 UD-IQ3_XXS + MTP N=2 | **42.9 / 40.6** (total TPS) | 0.81 | 125B `qwen4exp`, 83.6 GB. `UD=3` serves the earlier upload. |
 | `qwen38-mtp`       | Qwen3.8-27B Q8_0 + sidecar MTP Q8_0 head   | 17.0 / 17.4      | 405/774, 411/749 | Dense. |
-| `qwen38-q8`        | Qwen3.8-27B UD-Q8_K_XL, no MTP             |  7.3 / 7.2       | n/a              | DaemonDocs doc-accuracy recipe; fallback when MTP misbehaves. `USAGE=doc`. |
-| `qwen4`            | Qwen4-35B-A3B Q8_0 + MTP N=2 (b13007)       | 51.6 / 50.1 (total TPS) | 0.63 / 0.62 | 49.0 GB + 2.0 GB head. Needs llama.cpp b13007 (`LLAMA_DIR`). 2-2.2× the prefill, `fbsd-quality` 11/15. |
+| `qwen38-q8`        | Qwen3.8-27B UD-Q8_K_XL, no MTP             |  7.3 / 7.2       | n/a              | DaemonDocs doc-accuracy recipe; fallback when MTP misbehaves. |
+| **`qwen4`** ★      | Qwen4-35B-A3B Q8_0 + MTP N=2 (b13007)       | **51.6 / 50.1** (total TPS) | 0.63 / 0.62 | 49.0 GB + 2.0 GB head. Fastest recipe here, 2-2.2× the prefill, `fbsd-quality` 11/15. `llmsrv.sh` default; runs `~/llama.cpp-b13007`. |
 | `flashnext-gsq`    | Flash-Next GSQ-RCO Coder IQ1_M + borrowed MTP N=2 | 41.7 (total TPS) / not run | 0.81 | 58 GB, half the experts pruned. Faster, scores 9/15 vs 12/15 on `fbsd-quality`. Experimental. |
 | _(no slot)_        | Qwen3.8-Flash-Next UD-IQ4_XS               | n/a              | n/a              | 93.7 GB. Loads only with a raised GTT aperture; on Linux that aperture panicked the kernel. Use IQ3_XXS. |
 
-★ = recommended and the `llmsrv.sh` default; `USAGE=coding` → `flashnext`,
-`USAGE=doc` → `qwen38-q8`.
+★ = recommended and the `llmsrv.sh` default.
 
 Agentic quality (`fbsd-quality`, run `v46`): Flash-Next UD 3.1 on v1.0.0
 passed 11 of 14 valid attempts (t1 3/3, t2 1/3, t3 3/3, t4 3/3, t5 1/2; one t5
@@ -74,8 +74,21 @@ in [fbsd-quality/README.md](fbsd-quality/README.md).
 
 ## Recommended runtime config
 
-`LLM/llmsrv.sh` auto-detects OS/model. What `MODEL=flashnext` runs, with the
-files from `unsloth/Qwen3.8-Flash-Next-GGUF`:
+`LLM/llmsrv.sh` auto-detects OS/model. What `MODEL=qwen4` (the default) runs
+from `~/llama.cpp-b13007`, with the files from `ggml-org/Qwen4-35B-A3B-GGUF`:
+
+```sh
+llama-server \
+  -m Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf \
+  --model-draft mtp-Qwen4-35B-A3B-Q8_0.gguf \
+  --spec-type draft-mtp --spec-draft-n-max 2 \
+  --device Vulkan0 --flash-attn on --no-mmproj --metrics --jinja \
+  --batch-size 2048 --ubatch-size 512 \
+  --ctx-size 131072 --parallel 1
+```
+
+What `MODEL=flashnext` runs, with the files from
+`unsloth/Qwen3.8-Flash-Next-GGUF`:
 
 ```sh
 llama-server \
@@ -88,8 +101,8 @@ llama-server \
 ```
 
 **Footnotes**:
-- **FreeBSD adds `--load-mode none --lazy-mode off`** (`llmsrv.sh` does it).
-  Without them the 28.8 GB n-gram table is paged in from ZFS during prefill
+- **FreeBSD adds `--load-mode none --lazy-mode off`** to both (`llmsrv.sh`
+  does it). Without them Flash-Next's 28.8 GB n-gram table is paged in from ZFS during prefill
   and PP runs at half speed until it is resident; see
   [FreeBSD vs Ubuntu, 2026-11-26](#freebsd-vs-ubuntu-2026-11-26-flashnext-only).
 - **No `--no-host` flag.** Direct A/B on `frwk-linux` showed it is a no-op
@@ -750,8 +763,10 @@ b13007 also speeds up Flash-Next v3.1 against v1.0.0: MTP N=2 42.9 → 45.0
 too few to call the CPC fault fixed.
 
 Verdict: on this hardware Qwen4 matches Flash-Next's agentic score at 2-2.2×
-the prefill, 9-15 % more MTP decode and 58 % of the memory. It is not the
-`llmsrv.sh` default because it needs the newer llama.cpp build.
+the prefill, 9-15 % more MTP decode and 58 % of the memory, so it is the
+`llmsrv.sh` default. Its slot runs `~/llama.cpp-b13007`: v1.0.0 refuses the
+vocabulary (`unknown pre-tokenizer type: 'qwen4'`), and v1.1.1 has the Qwen4
+support but not the MTP fixes.
 
 ## Qwen3.8-27B: `qwen38-mtp` and `qwen38-q8`
 
@@ -763,7 +778,7 @@ Two dense slots on the same base model:
 - **`qwen38-q8`**: `unsloth/Qwen3.8-27B-GGUF` UD-Q8_K_XL, no MTP. A different
   repo and quant from `qwen38-mtp`. It is the DaemonDocs doc-accuracy recipe
   (`benches.DaemonDocs-model-quality.md`) and the one-variable fallback when
-  the MTP path dead-loads. `USAGE=doc`.
+  the MTP path dead-loads.
 
 One coding prompt (600 tokens), llama.cpp v1.0.0, both hosts:
 

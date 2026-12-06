@@ -105,27 +105,38 @@ $ cmake --build build --config Release -- -j $(nproc)
 ## Run llama-server (coding setup)
 
 Use [../LLM/llmsrv.sh](../LLM/llmsrv.sh): it holds the tuned recipe per model
-and OS. Default slot is `flashnext`:
+and OS. Default slot is `qwen4`:
 
 ```sh
-./LLM/llmsrv.sh                  # default: flashnext (= USAGE=coding)
+./LLM/llmsrv.sh                  # default: qwen4 (Qwen4-35B-A3B Q8_0 + MTP head)
+MODEL=flashnext ./LLM/llmsrv.sh  # Qwen3.8-Flash-Next UD 3.1 IQ3_XXS + MTP head
 MODEL=qwen38-mtp ./LLM/llmsrv.sh # Qwen3.8-27B dense Q8_0 + Q8_0 MTP head
-MODEL=qwen38-q8 ./LLM/llmsrv.sh  # Qwen3.8-27B dense Q8_K_XL, spec-off fallback (= USAGE=doc)
+MODEL=qwen38-q8 ./LLM/llmsrv.sh  # Qwen3.8-27B dense Q8_K_XL, spec-off fallback
 MODEL=flashnext-abl ./LLM/llmsrv.sh  # flashnext + abliteration LoRA (uncensored)
 ```
 
-Default model: **Qwen3.8-Flash-Next** (125B/6B-active MoE, `UD-IQ3_XXS`, 82 GB)
-plus the self-contained Q8_0 MTP draft head at N=2. On llama.cpp v1.0.0:
-38-40 t/s decode, draft acceptance 0.61-0.70. Equivalent command on FreeBSD:
+Default model: **Qwen4-35B-A3B** (35B/3B-active MoE, ggml-org Q8_0, 49.0 GB)
+plus its Q8_0 MTP draft head at N=2: 51.6 Total TPS at ~4 k on FreeBSD. It
+needs llama.cpp b13007 or newer (v1.0.0 fails with `unknown pre-tokenizer
+type: 'qwen4'`); `llmsrv.sh` runs `~/llama.cpp-b13007` for it. Figures and the
+command are in
+[../LLM/benches.FrameWork-Desktop.md](../LLM/benches.FrameWork-Desktop.md).
+
+### Flash-Next (`MODEL=flashnext`)
+
+Qwen3.8-Flash-Next (125B/6B-active MoE, Unsloth Dynamic 3.1 `UD-IQ3_XXS`,
+83.6 GB) plus the self-contained Q8_0 MTP draft head at N=2. On llama.cpp
+v1.0.0: 42.9 Total TPS at ~4 k, draft acceptance 0.81. Equivalent command on
+FreeBSD:
 
 ```sh
 hub=~/.cache/huggingface/hub/models--unsloth--Qwen3.8-Flash-Next-GGUF/snapshots/*
 build/bin/llama-server \
-  --model $hub/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00003.gguf \
+  --model $hub/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf \
   --model-draft $hub/MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf \
   --spec-type draft-mtp --spec-draft-n-max 2 \
   --no-mmproj \
-  --alias Qwen3.8-Flash-Next-UD-IQ3_XXS-MTP \
+  --alias Qwen3.8-Flash-Next-UD-IQ3_XXS-v3.1-MTP \
   --device Vulkan0 \
   --metrics \
   --flash-attn on \
@@ -133,6 +144,7 @@ build/bin/llama-server \
   --jinja \
   --batch-size 2048 --ubatch-size 512 \
   --ctx-size 131072 --parallel 1 \
+  --load-mode none --lazy-mode off \
   --host 127.0.0.1 --port 8080
 ```
 

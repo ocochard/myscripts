@@ -5,16 +5,14 @@
 #   - framework2 (Ubuntu 26.04,       Mesa 26.0, Vulkan)
 #   - mac        (macOS, Metal)
 #
-# Default: flashnext (Qwen3.8-Flash-Next UD-IQ3_XXS + self-contained Q8_0 MTP
-# head). Best agentic score of the local models in fbsd-quality and the
-# fastest recipe here. If cold starts report 0.00 draft acceptance (Mesa 26
-# RADV on FreeBSD), restart or fall back to MODEL=qwen38-mtp / qwen38-q8.
+# Default: qwen4 (Qwen4-35B-A3B Q8_0 + Q8_0 MTP head, llama.cpp b13007).
+# Level with Flash-Next in fbsd-quality at twice its prefill and 58 % of its
+# memory. If cold starts report 0.00 draft acceptance (Mesa 26 RADV on
+# FreeBSD), restart or run SPEC=0.
 #
 # Usage:
-#   ./llmsrv.sh                  # default: flashnext (MoE IQ3_XXS + Q8 MTP head)
-#   USAGE=coding ./llmsrv.sh     # alias for MODEL=flashnext
+#   ./llmsrv.sh                  # default: qwen4 (MoE Q8_0 + Q8 MTP head)
 #   MODEL=qwen38-mtp ./llmsrv.sh # Qwen3.8-27B dense Q8_0 + Q8 MTP head
-#   USAGE=doc    ./llmsrv.sh     # alias for MODEL=qwen38-q8 (spec-off fallback)
 #   MODEL=flashnext-abl ./llmsrv.sh  # flashnext + rank-1 abliteration LoRA
 #   MODEL=qwen38-q8 ./llmsrv.sh  # Qwen3.8-27B dense Q8, no MTP (DaemonDocs
 #                                #   production recipe; see
@@ -32,16 +30,16 @@ usage() {
 Usage: [ENV=val ...] $(basename "$0") [-h|--help]
 
 Environment variables:
-  USAGE=coding  Alias for MODEL=flashnext (default)
-  USAGE=doc     Alias for MODEL=qwen38-q8 (spec-off fallback)
   MODEL=qwen38-mtp
                 Qwen3.8-27B dense Q8_0 + Q8_0 sidecar MTP draft head
                 (ggml-org). Speculative decoding; v1.0.0: 17.0-17.4 t/s
                 decode, acceptance ~0.52-0.55. Draft path still unverified
                 on FreeBSD/Mesa 26. See the slot comment.
   MODEL=qwen4
-                EXPERIMENTAL. Qwen4-35B-A3B Q8_0 (ggml-org, 49.0 GB) + its
-                Q8_0 MTP head. Needs llama.cpp >= b13007 (LLAMA_DIR=...).
+                DEFAULT. Qwen4-35B-A3B Q8_0 (ggml-org, 49.0 GB) + its Q8_0
+                MTP head at N=2: 50.1-51.6 Total TPS at ~4 k. Needs llama.cpp
+                >= b13007 (v1.0.0 fails: "unknown pre-tokenizer type:
+                'qwen4'"); uses ~/llama.cpp-b13007 unless LLAMA_DIR is set.
   MODEL=flashnext-gsq
                 EXPERIMENTAL. ISTA-DASLab GSQ-RCO Coder (58.4 GB, half the
                 experts pruned) + borrowed unsloth MTP head. SPEC=0 = no MTP.
@@ -51,7 +49,7 @@ Environment variables:
                 DaemonDocs quality bench, and the fallback when the MTP
                 draft path misbehaves.
   MODEL=flashnext
-                DEFAULT. Qwen3.8-Flash-Next 125B/6B-active MoE, Unsloth
+                Qwen3.8-Flash-Next 125B/6B-active MoE, Unsloth
                 Dynamic 3.1 UD-IQ3_XXS (83.6 GB) + self-contained Q8_0 MTP
                 head at N=2. Mainline llama.cpp >= v1.0.0: 40.6-42.9 Total
                 TPS at ~4 k, acceptance 0.81. Takes the full 131072 CTX. Do
@@ -72,8 +70,8 @@ Environment variables:
                 32k, ~5 min at 128k, ~20 min at 256k. Drop to 65536 for a
                 smaller KV footprint if you never work past ~30 k prompts.
                 See benches.FrameWork-Desktop.md.)
-  LLAMA_DIR=dir llama.cpp build dir (default: ~/llama.cpp for all models;
-                every slot tested on mainline llama.cpp v1.0.0)
+  LLAMA_DIR=dir llama.cpp build dir (default: ~/llama.cpp-b13007 for qwen4,
+                ~/llama.cpp, mainline v1.0.0, for every other slot)
   JINJA=0       Disable --jinja (default is on — uses the GGUF's embedded
                 chat template, routes <think> blocks into reasoning_content,
                 and gives agent clients correct tool-call boundaries).
@@ -89,17 +87,14 @@ EOF
 
 case "${1:-}" in -h|--help|help) usage ;; esac
 
-# USAGE= is the naming used in LLM.benches.FrameWork-Desktop.md; translate to
-# the MODEL= slots the rest of the script switches on. Explicit MODEL= wins.
-if [ -n "${USAGE:-}" ] && [ -z "${MODEL:-}" ]; then
-  case "${USAGE}" in
-    coding) MODEL=flashnext  ;;   # MoE IQ3_XXS + Q8 MTP head (default)
-    doc)    MODEL=qwen38-q8  ;;   # spec-off fallback (unsloth Q8_K_XL)
-    *) echo "unknown USAGE='${USAGE}' (use coding|doc)" >&2; exit 1 ;;
-  esac
+# USAGE= used to map a task to a slot; refuse it rather than silently start
+# the default model in its place.
+if [ -n "${USAGE:-}" ]; then
+  echo "USAGE was removed; use MODEL= (coding: qwen4, doc: qwen38-q8)" >&2
+  exit 1
 fi
 
-MODEL=${MODEL:-flashnext}
+MODEL=${MODEL:-qwen4}
 HOST=${HOST:-127.0.0.1}
 PORT=${PORT:-8080}
 # Remember whether the caller set CTX explicitly: a slot may need a lower
@@ -156,6 +151,7 @@ case "${OS}" in
     echo "unsupported OS='${OS}'" >&2; exit 1 ;;
 esac
 
+llama_dir_set=${LLAMA_DIR:+1}
 LLAMA_DIR=${LLAMA_DIR:-${HOME}/llama.cpp}
 
 HF_HUB="${HOME}/.cache/huggingface/hub"
@@ -230,7 +226,7 @@ case "${MODEL}" in
     model_extra="--jinja --model-draft ${draft} --spec-type draft-mtp --spec-draft-n-max 4 --spec-draft-sampling probabilistic"
     ;;
   flashnext|flashnext-abl)
-    # DEFAULT. Qwen3.8-Flash-Next, 125B/6B-active `qwen4exp` MoE, Unsloth
+    # Qwen3.8-Flash-Next, 125B/6B-active `qwen4exp` MoE, Unsloth
     # Dynamic 3.1 UD-IQ3_XXS (83.6 GB) + the self-contained Q8_0 sidecar MTP
     # head. v1.0.0: 40.6-42.9 Total TPS at ~4 k with N=2, acceptance 0.81.
     #
@@ -336,12 +332,13 @@ case "${MODEL}" in
     fi
     ;;
   qwen4)
-    # EXPERIMENTAL. Qwen4-35B-A3B: the Flash-Next architecture (`qwen4exp`)
+    # DEFAULT. Qwen4-35B-A3B: the Flash-Next architecture (`qwen4exp`)
     # at 35B/3B active + a 20B n-gram table (IQ4_NL) and a 1-layer MTP head.
     # ggml-org Q8_0, 3 shards, 49.0 GB, plus the 2.0 GB Q8_0 sidecar head.
-    # Needs llama.cpp with #33626 (qwen4 vocab and chat parser) and the
-    # qwen4exp MTP fixes #33702/#33778: b13007 or newer, so point LLAMA_DIR
-    # at such a build. SPEC=0 runs it spec-off.
+    # Needs llama.cpp with #33626 (qwen4 vocab and chat parser; v1.0.0
+    # refuses the vocab) and the qwen4exp MTP fixes #33702/#33778, which
+    # v1.1.1 lacks: b13007 or newer. SPEC=0 runs it spec-off.
+    [ -z "${llama_dir_set}" ] && LLAMA_DIR="${HOME}/llama.cpp-b13007"
     hf_repo="ggml-org/Qwen4-35B-A3B-GGUF"
     hf_file="Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf"
     hf_dir="${HF_HUB}/models--ggml-org--Qwen4-35B-A3B-GGUF"
