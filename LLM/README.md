@@ -461,7 +461,7 @@ flash attention, without DTW).
 labels kept. A chunk whose speaker labels do not come back unchanged is
 retried once, then kept raw with a warning. Name the speakers on the way:
 ```
-./llmsrv.sh &        # MODEL=flashnext default
+./llmsrv.sh &        # MODEL=qwen4, the default
 python3 clean.py talk.dia.txt SPEAKER_00=Interviewer SPEAKER_01=Michelle
 ```
 ```
@@ -470,8 +470,9 @@ python3 clean.py talk.dia.txt SPEAKER_00=Interviewer SPEAKER_01=Michelle
 
 pyannote numbers speakers in no fixed order (the same interview gave
 `SPEAKER_00` to a different person on a 3 min cut), so read `*.dia.txt`
-before choosing names. On frwk-bsd with Flash-Next the clean pass took 2m04s
-for a 17 min interview and 5m04s for 43 min.
+before choosing names. On frwk-bsd with Flash-Next (`MODEL=flashnext`, the
+default at the time) the clean pass took 2m04s for a 17 min interview and
+5m04s for 43 min; Qwen4 was not timed.
 
 [transcribe.py](transcribe.py) chains everything from the media file, and
 skips each step whose output already exists:
