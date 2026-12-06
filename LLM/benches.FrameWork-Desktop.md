@@ -202,8 +202,9 @@ host, with `LLAMA_DIR` pointing at the b13007 build:
 - **`llama-bench`**: raw kernel throughput, `pp4096 + tg128` at d=0, 8192,
   32768, fa=1, b=2048, ub=512, r=2, no `--no-host`.
 - **`llama-server` + `bench_model.py -t 256 -r 2`**: real client-server
-  load at `LLM/coding_prompt.txt` (4 004 tok) and
-  `LLM/coding_prompt_32k.txt` (32 919 tok), reporting Total TPS.
+  load at `LLM/coding_prompt.txt` (4 016 tokens served to Qwen4, 4 046 to
+  Flash-Next) and `LLM/coding_prompt_32k.txt` (32 931 / 32 961), reporting
+  Total TPS.
 - **MTP sweep**: `--spec-draft-n-max N ∈ {2, 3, 4, 5}` at the ~4 k prompt.
   Draft acceptance is scraped from `--metrics`
   (`llamacpp:spec_decode_num_{draft,accepted}_tokens_total`), not the log.

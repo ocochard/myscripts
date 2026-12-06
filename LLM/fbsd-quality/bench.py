@@ -6,7 +6,7 @@ Objective scoring: the module either produces its expected marker in the guest
 dmesg, or it does not. See README.md for the design rationale.
 
 Usage:
-  sudo python3 bench.py --model qwen38-mtp --api-base http://127.0.0.1:8080/v1 \\
+  sudo python3 bench.py --model Qwen4-35B-A3B-Q8_0-MTP --api-base http://127.0.0.1:8080/v1 \\
        --disk /path/to/guest.img [--tasks t1-eventhandler,t2-osd] [--reps 3]
 
 Output: one JSON object per (model, task, rep) to --out (default

@@ -17,9 +17,10 @@
 # investigating as nondeterminism, not celebrated as an OS win.
 #
 # FAIRNESS WARNING — read before comparing numbers:
-# llmsrv.sh pins a different --ctx-size per slot, and this agent loop resends
-# its whole history each step, so context is a hard limiter on how far a task
-# can get. Measured on the first parallel run:
+# this agent loop resends its whole history each step, so context is a hard
+# limiter on how far a task can get. Both llmsrv.sh slots now default to
+# CTX=131072, but an earlier llmsrv.sh pinned a different --ctx-size per
+# slot. Measured on the first parallel run:
 #     framework  (qwen38-mtp) ctx 131072
 #     framework2 (flashnext)  ctx  32768   <- 4x smaller
 # flashnext hit "exceed_context_size_error" at 37856 tokens on t2 and the task
