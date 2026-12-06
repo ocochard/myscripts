@@ -509,20 +509,32 @@ linux-firmware-amdgpu to pre-MES-0x83; roll ROCm back to 7.1.
 
 **Decision**: stay on Vulkan. Fully stable, ~2× faster than ROCm was.
 
-## BIOS UMA frame-buffer carve-out (critical)
+## BIOS UMA frame-buffer carve-out
 
-Large BIOS "dedicated VRAM" carve-outs shrink the GTT pool the Vulkan driver
-can use for KV/weights, forcing an extra staging copy and tanking prompt
-processing. This is the single biggest tunable on Strix Halo.
+The BIOS "UMA frame buffer" (dedicated VRAM) setting reserves RAM for the GPU
+before the OS boots; the OS never sees it. **Set it to the smallest value**
+(512 MiB or "Auto"), then raise `gttsize` so the GPU can still map most of
+RAM.
 
-| BIOS UMA setting          | VRAM total | GTT total | MoE PP at d≈4 k | TG        |
-|---------------------------|-----------:|----------:|----------------:|-----------|
-| Large (64 GiB carve-out)  |     64 GiB |   93.7 GiB| baseline        | unchanged |
-| Small / Auto (512 MiB)    |    512 MiB |   93.7 GiB| **+31 %**       | unchanged |
+Measured on the HP ZBook (Ryzen AI MAX+ PRO 395), FreeBSD, Qwen4-35B-A3B Q8_0
+with its MTP head, llama.cpp b13007, 2026-12-06:
 
-Measured on HP ZBook (Ryzen AI MAX+ PRO 395) with a 4-bit MoE model.
-**Set UMA Frame Buffer to the smallest value** (512 MiB or "Auto"). Large
-carve-outs only help legacy code that hardcodes VRAM.
+| BIOS UMA setting | VRAM | GTT | OS RAM | Vulkan0 | pp4096 | tg128 | Total TPS, MTP N=2 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 32 GB (this BIOS's setting until then) | 32 768 MiB | 49 014 MiB (default) | 95.7 GiB | 81 782 MiB | 1094 | 43.96 | 50.9 |
+| 512 MiB, `hw.amdgpu.gttsize=120000` | 512 MiB | 120 000 MiB | 127.2 GiB | 120 512 MiB | 1083 | 43.80 | 50.5 |
+
+The speed is the same within noise; the gain is 32 GB of RAM back for the OS
+and a larger GPU window. An earlier test on the same laptop, with a 64 GiB
+carve-out and a 4-bit MoE of the time, measured 31 % faster prefill at
+512 MiB; that penalty did not reproduce at 32 GB on this stack. The zbook's
+remaining ~12 % prefill gap to frwk-bsd (1083 vs 1240) is unexplained; the
+firmware power cap below is the untested suspect.
+
+The HP BIOS option "Allow change of Dedicated Graphic Memory Configuration
+from OS" lets OS tools (AMD Software: Adrenalin's "Variable Graphics
+Memory", HP's BIOS tools) change this setting; leave it off so a Windows
+boot cannot change it back.
 
 ## Firmware power cap (`platform_profile` on laptops)
 

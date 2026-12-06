@@ -185,8 +185,9 @@ On Strix Halo all model weights live in GTT, the system RAM the GPU maps, so
 two settings decide what fits:
 
 - **BIOS UMA frame buffer**: set it to the smallest value (512 MiB or
-  "Auto"). A large "dedicated VRAM" carve-out forces an extra staging copy
-  and cost 31 % of prefill speed.
+  "Auto"). The carve-out is RAM the OS never gets: on the zbook a 32 GB one
+  left 95.7 GiB of 128. It cost no measurable speed with Qwen4 on b13007; an
+  earlier test with a 64 GiB carve-out measured 31 % slower prefill.
 - **GTT aperture**: the Linux default is about 66 GB on a 128 GB machine.
   Check it, and raise it if a model needs more:
   ```
