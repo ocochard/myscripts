@@ -49,25 +49,24 @@ To find what is the up-to-date efficient model, check the latest [Open LLM Leade
 And choose weighted/imatrix quants (should have `-i1` in filename) over [static quants files](https://newsletter.maartengrootendorst.com/p/a-visual-guide-to-quantization).
 
 If built with curl support, simply instruct it to download the model, example
-with Qwen3.8-27B:
+with Qwen4-35B-A3B (needs llama.cpp b13007 or newer):
 ```
 build/bin/llama-server --host 0.0.0.0 \
-  -hf unsloth/Qwen3.8-27B-GGUF -hff Qwen3.8-27B-UD-Q8_K_XL.gguf \
+  -hf ggml-org/Qwen4-35B-A3B-GGUF:Q8_0 --no-mmproj \
   --ctx-size 131072 --flash-attn on --device Vulkan0
 ```
 
 On the Strix Halo hosts, `llmsrv.sh` wraps the tuned recipes; pick a slot with
-`MODEL=qwen4` (default), `MODEL=flashnext`, `MODEL=flashnext-abl`,
-`MODEL=flashnext-gsq`, `MODEL=qwen38-mtp` or
-`MODEL=qwen38-q8`:
+`MODEL=qwen4` (default) or `MODEL=flashnext` (`./llmsrv.sh --help` lists the
+slots for earlier models):
 ```
-MODEL=qwen38-q8 HOST=0.0.0.0 ./llmsrv.sh
+HOST=0.0.0.0 ./llmsrv.sh
 ```
 
 ### Using prompt for text summarization
 
 Text summarization, by using long text input like 1 hour conference transcription as example, needs a model supporting a large context (16K or 32K tokens at least).
-Qwen3.8-27B declares a 262144-token context, so a full transcript fits.
+Qwen4-35B-A3B declares a 1048576-token context, so a full transcript fits.
 ```
 cat <<'EOF' >prompt.txt
 ### Instruction:
@@ -85,7 +84,7 @@ cat <<EOF >>prompt.txt
 ### Response:
 EOF
 build/bin/llama-cli --temp 0.0 --top-k 1 -n -1 -c 32768 -st -f prompt.txt \
-  -hf unsloth/Qwen3.8-27B-GGUF -hff Qwen3.8-27B-UD-Q8_K_XL.gguf
+  -hf ggml-org/Qwen4-35B-A3B-GGUF:Q8_0 --no-mmproj
 
 ```
 
@@ -122,10 +121,8 @@ build/bin/llama-server \
 
 On the Strix Halo hosts, `./llmsrv.sh` with no arguments starts this
 `qwen4` recipe from `~/llama.cpp-b13007` (alias `Qwen4-35B-A3B-Q8_0-MTP`);
-`MODEL=flashnext` starts Qwen3.8-Flash-Next and `MODEL=qwen38-mtp` the dense
-Qwen3.8-27B. Do not add `--no-host` for
-the dense 27B on FreeBSD: it crashes there. `--batch-size 4096 --ubatch-size
-1024` is ~3% slower than 2048/512, and `--kv-unified` does nothing with one
+`MODEL=flashnext` starts Qwen3.8-Flash-Next. `--batch-size 4096 --ubatch-size
+1024` was ~3% slower than 2048/512, and `--kv-unified` does nothing with one
 client.
 
 Then run a [qwen-code](https://qwen.ai/qwencode) as example:
@@ -134,7 +131,7 @@ Then run a [qwen-code](https://qwen.ai/qwencode) as example:
 cat <<EOF > ~/.env
 export OPENAI_BASE_URL=http://127.0.0.1:8080/v1
 export OPENAI_API_KEY=not-needed
-export OPENAI_MODEL=qwen38-coder
+export OPENAI_MODEL=qwen4-coder
 EOF
 qwen
 ```
@@ -145,71 +142,37 @@ MTP is a form of speculative decoding where a small draft head, trained
 alongside the main model, proposes the next few tokens and the main model
 verifies them in one batch. It is enabled with `--spec-type draft-mtp`, and
 `--spec-draft-n-max N` caps how many tokens are drafted per verify step (the
-v1.0.0 default is 3; set it explicitly per model).
+default is 3; set it explicitly per model).
 
-For the Qwen3.8 models the head ships as a separate GGUF passed with
-`--model-draft`:
+The head ships as a separate GGUF passed with `--model-draft`:
 
-- **Qwen3.8-27B (`qwen38-mtp` slot)**: `ggml-org/Qwen3.8-27B-GGUF`, target
-  `Qwen3.8-27B-Q8_0.gguf` plus the sidecar head `mtp-Qwen3.8-27B-Q8_0.gguf`
-  from the same repo. The slot uses `--spec-draft-n-max 4` with
-  `--spec-draft-sampling probabilistic`.
-- **Qwen3.8-Flash-Next (`flashnext` slot)**: `unsloth/Qwen3.8-Flash-Next-GGUF`,
-  the Unsloth Dynamic 3.1 `UD-IQ3_XXS` shards (2026-11-04 upload) plus `MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf`, at
-  `--spec-draft-n-max 2`. Mainline llama.cpp needs that self-contained head,
-  re-uploaded 2026-10-05: the `shared-` heads fail because mainline cannot
-  borrow the main model's embedding (`tensor 'token_embd.weight' not found`),
-  and the pre-2026-10-05 upload of the self-contained head aborts with
-  `GGML_ASSERT(buffer) failed`. Stay on IQ3_XXS: with IQ4_XS the draft head
-  cannot load at any context size. On v1.0.0 (2026-12-04) this gave 42.9 /
-  40.6 Total TPS (frwk-bsd / frwk-linux) at ~4 k vs 30.3 / 29.3 spec-off,
-  acceptance 0.81.
-- **Uncensored Flash-Next (`flashnext-abl` slot)**: the `flashnext` UD 3 files plus
-  `abliteration-lora.gguf` (2.3 MB) from
-  `mrfakename/Qwen3.8-Flash-Next-abliterated-GGUF`, loaded with `--lora`. It is
-  a rank-1 refusal-direction ablation, so no second 82 GB download. On v1.0.0
-  (framework, 2026-11-19), A/B on the same server via the per-request `lora`
-  scale, thinking off: two refusal prompts refused at scale 0 and answered at
-  scale 1; decode and MTP acceptance unchanged (38.5-40.1 vs 39.5-40.2 t/s,
-  0.64-0.68 vs 0.65-0.68 on prose; 45.0 vs 46.4 t/s, 0.84 vs 0.86 on a C
-  coding prompt). One sample per cell, so quality is not measured.
-
-- **Pruned Flash-Next (`flashnext-gsq` slot, experimental)**: `IQ1_M/`
-  from `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF` (58.4 GB, half the
-  experts pruned) plus the unsloth MTP head above; `SPEC=0` runs it without
-  the head. On v1.0.0 (framework, 2026-11-22): 41.7 t/s at N=2, acceptance
-  0.81, but 9/15 on `fbsd-quality` against 12/15 for `flashnext`. See
-  benches.FrameWork-Desktop.md.
-
-Example for the dense model (download the head first; `-hf` does not fetch it):
-
-```
-build/bin/llama-server \
-  -hf ggml-org/Qwen3.8-27B-GGUF -hff Qwen3.8-27B-Q8_0.gguf \
-  --model-draft /path/to/mtp-Qwen3.8-27B-Q8_0.gguf \
-  --device Vulkan0 \
-  --flash-attn on \
-  --ctx-size 131072 --parallel 1 \
-  --spec-type draft-mtp \
-  --spec-draft-n-max 4
-```
+- **Qwen4-35B-A3B (`qwen4` slot)**: `mtp-Qwen4-35B-A3B-Q8_0.gguf` from
+  `ggml-org/Qwen4-35B-A3B-GGUF`, at `--spec-draft-n-max 2`. On b13007
+  (2026-12-05): 51.6 / 50.1 Total TPS (frwk-bsd / frwk-linux) at ~4 k vs
+  42.5 / 41.6 spec-off, acceptance 0.63 / 0.62. N=5 is slower than spec-off.
+- **Qwen3.8-Flash-Next (`flashnext` slot)**: `MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf`
+  from `unsloth/Qwen3.8-Flash-Next-GGUF`, the self-contained head re-uploaded
+  2026-10-05, at `--spec-draft-n-max 2`. The `shared-` heads fail
+  (`tensor 'token_embd.weight' not found`), and the pre-2026-10-05 upload of
+  the self-contained head aborts with `GGML_ASSERT(buffer) failed`. On
+  b13007: 45.0 / 46.1 Total TPS vs 31.1 / 29.7 spec-off, acceptance 0.78 / 0.80.
 
 `llmsrv.sh` resolves both files from the Hugging Face cache, so
-`MODEL=qwen38-mtp ./llmsrv.sh` or `MODEL=flashnext ./llmsrv.sh` is the simpler
-path.
+`./llmsrv.sh` (Qwen4) or `MODEL=flashnext ./llmsrv.sh` is the simpler path.
 
 Notes:
-- `--spec-type` values in v1.0.0: `none, draft-simple, draft-eagle3, draft-mtp,
-  draft-dflash, draft-dspark, ngram-simple, ngram-map-k, ngram-map-k4v,
-  ngram-mod, ngram-cache`.
-- The server prints `draft acceptance = 0.xxxxx (accepted / generated), mean
-  len = N` per request. Acceptance alone is misleading: mean accepted length is
-  what converts into throughput.
+- `--spec-type` values in b13007: `none, draft-simple, draft-eagle3, draft-mtp,
+  draft-dflash, draft-dspark, draft-dflash2, draft-lilicorr, ngram-simple,
+  ngram-map-k, ngram-map-k4v, ngram-mod, ngram-cache`.
+- Read draft acceptance from the server's `--metrics` endpoint
+  (`llamacpp:spec_decode_num_{draft,accepted}_tokens_total`). The log line
+  `draft acceptance = 0.xxxxx (...), mean len = N` ends with the mean length,
+  not the ratio.
 - A cold start that reports `draft acceptance = 0.00000` means a dead draft
   head; every drafted token is then wasted verify compute and decode falls
   below spec-off. On FreeBSD (Mesa 26 RADV) the draft-mtp path intermittently
-  hits a GPUVM fault (`[gfxhub] page fault`, client ID CPC); restart, or drop
-  `--spec-type` (or use `MODEL=qwen38-q8`) for a spec-off run.
+  hits a GPUVM fault (`[gfxhub] page fault`, client ID CPC); restart, or run
+  `SPEC=0 ./llmsrv.sh` (spec-off).
 - Chat responses expose `reasoning_content` (the `<think>…</think>` block) and
   `content` (final answer) as separate fields in `/v1/chat/completions`.
   `--jinja` is on by default.
@@ -219,121 +182,34 @@ Notes:
 Laptops and miniPC are using APU (SoC that include CPU and iGPU with RAM shared between both).
 This feature is called Unified Memory Architecture (UMA).
 
-Example on an APU (AMD Ryzen AI MAX+ Pro 395 with Radeon 8060S) with 128GB RAM and Ubuntu 24.04.3 LTS:
-```
-$ grep MemTotal /proc/meminfo
-MemTotal:       98634464 kB
-$ echo VRAM total in MB: $(( $(cat /sys/class/drm/card*/device/mem_info_vram_total) / 1024 / 1024 ))
-VRAM total in MB: 32768
-$ echo GTT total in MB:  $(( $(cat /sys/class/drm/card*/device/mem_info_gtt_total) / 1024 / 1024 ))
-GTT total in MB: 48161
-```
-Here, the system reserved 32GB for GPU usage (default value allowed in the EFI settings of this computer)
-but it allows to use about 48GB of RAM for GPU usage in case of need by the system.
+On Strix Halo all model weights live in GTT, the system RAM the GPU maps, so
+two settings decide what fits:
 
-Vulkan (RADV) is the backend to use on Strix Halo. ROCm is currently broken on
-gfx1151: on current firmware (linux-firmware with MES 0x83, shipped by ROCm
-7.2.x apt), every ROCm dispatch faults at model warmup with
+- **BIOS UMA frame buffer**: set it to the smallest value (512 MiB or
+  "Auto"). A large "dedicated VRAM" carve-out forces an extra staging copy
+  and cost 31 % of prefill speed.
+- **GTT aperture**: the Linux default is about 66 GB on a 128 GB machine.
+  Check it, and raise it if a model needs more:
+  ```
+  $ sudo dmesg | grep "amdgpu.*memory"
+  amdgpu: 512M of VRAM memory ready
+  amdgpu: 120000M of GTT memory ready.
+  ```
+  `options amdgpu gttsize=120000` in `/etc/modprobe.d/amdgpu-gtt.conf`
+  (reboot to apply); FreeBSD uses `hw.amdgpu.gttsize=120000`. A 120 GB
+  aperture lets models load that leave the OS no headroom: on frwk-linux,
+  loading a 94 GB model this way kernel-panicked the host. See "DANGER:
+  gttsize=120000 panicked the Linux kernel" in
+  [benches.FrameWork-Desktop.md](benches.FrameWork-Desktop.md).
+
+Use Vulkan (RADV), `--device Vulkan0`. ROCm is broken on gfx1151: on current
+firmware (linux-firmware with MES 0x83, shipped by ROCm 7.2.x apt), every
+ROCm dispatch faults at model warmup with
 `[gfxhub] page fault ... CPF (0x4) / WALKER_ERROR 0x1 / PERMISSION_FAULTS 0x3`.
 This is an AMD firmware bug, not a llama.cpp one, tracked upstream in
 [ROCm/ROCm#5890](https://github.com/ROCm/ROCm/issues/5890),
 [#6186](https://github.com/ROCm/ROCm/issues/6186) and
-[#5724](https://github.com/ROCm/ROCm/issues/5724). Vulkan on the same silicon is
-unaffected; use `--device Vulkan0`. The ROCm build steps below are kept for
-when AMD ships a fix, and for other AMD GPUs.
-
-To compile llama.cpp with ROCm, you need:
-- [Official AMD ROCm drivers and libraries](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/install/quick-start.html);
-- [Configure GPU access for your user](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/install/prerequisites.html#group-permissions)
-- Instruct llama.cpp to use the BLAS acceleration on HIP-supported AMD GPUs;
-- Enable HIP UMA (LLAMA_HIP_UMA).
-
-Once rocm installed, check if correcly install by displaying your GPU detected:
-```
-$ rocminfo | grep '^  Name:'
-  Name:                    AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S
-  Name:                    gfx1151
-```
-
-If using older GPU, like an iGPU (gfx1035) is not officialy supported by the ROCm libraries:
-There is no file /opt/rocm/lib/rocblas/library/ for gfx1035 as example.
-So we need to trick it to use same library as the closest GPU which is the gfx1030.
-And the gfx1030 is from Navi 21 family, which belongs to RNDA 2.0 architecture.
-
-So in this special case you will have to:
-1. During compilation time, force GPU target to gfx1030 (AMDGPU_TARGETS=gfx1030)
-1. During compilation AND run time force ROCm to use Navi21 binary (HSA_OVERRIDE_GFX_VERSION=10.3.0)
-
-But this isn’t the case here here with the gfx1151,
-So to compile llama.cpp with:
-- HIP support (AMD ROCM)
-- Enhance flash attention performance on RDNA3+ (Strix Halo)
-- Unified memory (Strix Halo)
-- CPU support (DGGML_USE_CPU for bench comparison later using the CPU only)
-- SSL support (mandatory to download model from hg as example)
-
-If you’ve installed the Vulcan SDK, you can add "-DGGML_VULKAN=ON"
-```
-sudo apt install -y libcurl4-gnutls-dev libssl-dev
-HIPCXX="$(hipconfig -l)/clang" HIP_PATH="$(hipconfig -R)" \
-    GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 \
-    cmake -S . --fresh -B build -DGGML_HIP=ON -DGPU_TARGETS=gfx1151 \
-    -DGGML_HIP_ROCWMMA_FATTN=ON -DGGML_USE_CPU=ON -DCMAKE_BUILD_TYPE=Release \
-    && cmake --build build --config Release -- -j $(nproc)
-```
-
-Once builded you can instruct it to display all detected devices (here it correctly shows the ROCm and Vulkan):
-```
-$ build/bin/llama-cli --list-devices
-ggml_cuda_init: found 1 ROCm devices:
-  Device 0: AMD Radeon Graphics, gfx1151 (0x1151), VMM: no, Wave Size: 32
-ggml_vulkan: Found 1 Vulkan devices:
-ggml_vulkan: 0 = AMD Radeon Graphics (RADV GFX1151) (radv) | uma: 1 | fp16: 1 | bf16: 0 | warp size: 64 | shared memory: 65536 | int dot: 1 | matrix cores: KHR_coopmat
-Available devices:
-ggml_backend_cuda_get_available_uma_memory: final available_memory_kb: 61262128
-  ROCm0: AMD Radeon Graphics (65536 MiB, 59826 MiB free)
-  Vulkan0: AMD Radeon Graphics (RADV GFX1151) (97568 MiB, 97227 MiB free)
-```
-
-Then force usage of UMA with the env var `GGML_CUDA_ENABLE_UNIFIED_MEMORY=1` when starting llama:
-```
-GGML_CUDA_ENABLE_UNIFIED_MEMORY=1 build/bin/llama-cli \
-  -hf unsloth/Qwen3.8-27B-GGUF -hff Qwen3.8-27B-UD-Q8_K_XL.gguf \
-  --device ROCm0 --flash-attn on -p "I believe the meaning of life is" -n 128 -st
-```
-
-The log should report `ggml_cuda_init: found 1 ROCm devices` and
-`llama_model_load_from_file_impl: using device ROCm0`.
-
-Warning: to be able to load large model, some kernel/amdgpu drivers tunning are mandatory
-Example with AMD Strix Halo that only use half available (128GB shared RAM here):
-Default values allows only using 64GB:
-```
-$ sudo dmesg | grep "amdgpu.*memory"
-[    3.787124] amdgpu 0000:c2:00.0: amdgpu: amdgpu: 512M of VRAM memory ready
-[    3.787128] amdgpu 0000:c2:00.0: amdgpu: amdgpu: 62892M of GTT memory ready.
-```
-
-So let’s update it to 120GB (8GB preserved for the OS), need to tune the TTM pages (expressed in 4 KB pages).
-So we need to calculate ([size in GB] * 1024 * 1024) / 4096
-Then adding "amdttm.pages_limit=32768000 amdttm.page_pool_size=32768000" in kernel cmd line grub config file:
-
-```
-$ sudo dmesg | grep "amdgpu.*memory"
-[    3.884043] amdgpu 0000:c2:00.0: amdgpu: amdgpu: 512M of VRAM memory ready
-[    3.884045] amdgpu 0000:c2:00.0: amdgpu: amdgpu: 120000M of GTT memory ready.
-$ build/bin/llama-cli --list-devices
-ggml_cuda_init: found 1 ROCm devices (Total VRAM: 120000 MiB):
-  Device 0: AMD Radeon Graphics, gfx1151 (0x1151), VMM: no, Wave Size: 32, VRAM: 120000 MiB
-Available devices:
-  ROCm0: AMD Radeon Graphics (120000 MiB, 124096 MiB free)
-```
-
-A 120 GB aperture lets models load that leave the OS no headroom: on frwk-linux,
-loading Flash-Next UD-IQ4_XS with its MTP head this way kernel-panicked the
-host. See "DANGER: gttsize=120000 panicked the Linux kernel" in
-[benches.FrameWork-Desktop.md](benches.FrameWork-Desktop.md).
-
+[#5724](https://github.com/ROCm/ROCm/issues/5724).
 
 ## Intel iGPU (Arc graphics)
 
@@ -370,12 +246,12 @@ And start a bench (remember to load OneAPI vars for each new session); with 96GB
 The startup banner should list one `[level_zero:gpu:0]` SYCL device:
 ```
 ~/llama.cpp$ source /opt/intel/oneapi/setvars.sh
-~/llama.cpp$ build/bin/llama-bench -m /path/to/Qwen3.8-27B-UD-Q8_K_XL.gguf
+~/llama.cpp$ build/bin/llama-bench -m /path/to/model.gguf
 ```
 
 To be compared with CPU only usage:
 ```
-~/llama.cpp$ build/bin/llama-bench -t $(nproc) -m /path/to/Qwen3.8-27B-UD-Q8_K_XL.gguf
+~/llama.cpp$ build/bin/llama-bench -t $(nproc) -m /path/to/model.gguf
 ```
 
 ## Vision

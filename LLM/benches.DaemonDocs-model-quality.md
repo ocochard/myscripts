@@ -12,6 +12,10 @@ inside the DaemonDocs repo.
 Date: 2026-08-21/22. The build host drove the runs; models served on the
 frwk-bsd (FreeBSD) and frwk-linux (Ubuntu) llama-servers.
 
+**Status (2026-12-06):** none of the scored models is on the hosts any more,
+and the current `llmsrv.sh` default, Qwen4-35B-A3B, has not been scored on
+this bench.
+
 ## TL;DR
 
 - **Dense models hallucinate ~2× less than the MoE baseline** on FreeBSD-source

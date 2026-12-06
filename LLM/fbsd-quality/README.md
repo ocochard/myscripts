@@ -12,7 +12,10 @@ To run it, see [OPERATING.md](OPERATING.md).
 ## Results
 
 One table, all models, best first. Rank is on tiers cleared, then pass rate,
-then cost.
+then cost. Every row except row 5 ran as agent user `olivier`, which could
+read leftover solutions and the grader (see [OPERATING.md](OPERATING.md));
+of those, rows 3, 4 and 6 were audited, and row 10 read leftovers in 5
+attempts.
 
 | # | model | quant | t1 | t2 | t3 | t4 | t5 | t6 | pass rate | median model_s | notes |
 |--:|---|---|---|---|---|---|---|---|---|---:|---|
