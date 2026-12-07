@@ -11,9 +11,9 @@ Investigation log and measurements: [cs35l54_speaker_amp_plan.md](cs35l54_speake
 Firmware port (not committed yet): `audio/sound-firmware-cirrus`.
 
 **Sent for review (2026-11-22).** The version for review is branch
-`pr/cs35l54` ([cs35l54_review.patch](cs35l54_review.patch)), 2 commits on FreeBSD main 2cc3f14701c9 (the hdaa event, then the driver with its man page): the fwget commit
+`pr/cs35l54` ([cs35l54_review.patch](cs35l54_review.patch)), 2 commits on FreeBSD main c423ca69e55f (the hdaa event, then the driver with its man page): the fwget commit
 moved to its own pull request (fwget-acpi, [fwget_acpi.md](fwget_acpi.md)),
-which lands first, after the firmware port (ron-dev ports #20). After
+landed as 26b6624a6bc8, after the firmware port (f91f289727d1). After
 review: the two register tables taken from the Linux driver are one table
 in address order with our own comments, values from the I2C trace of this
 laptop; a failed start stops the amplifiers already started; the module
@@ -159,42 +159,42 @@ flowchart LR
 
 The audio path (solid arrows) already worked; the patch adds the control path (dotted arrows).
 
-### 3.1 The driver, `sys/dev/sound/pci/hda/cs35l54.c`
+### 3.1 The driver, `sys/dev/sound/i2c/cs35l54.c`
 
-**Attach** (`cs35l54_attach()`, `cs35l54.c:1192`):
-read the amplifier list from `_DSD` (`cs_get_amps()`, `:980`), the platform id from `_SUB` (`cs_get_sub()`, `:1025`)
-and the reset GPIO from `_CRS` (`cs_get_reset()`, `:1067`).
+**Attach** (`cs35l54_attach()`, `cs35l54.c:1199`):
+read the amplifier list from `_DSD` (`cs_get_amps()`, `:1073`), the platform id from `_SUB` (`cs_get_sub()`, `:1119`)
+and the reset GPIO from `_CRS` (`cs_get_reset()`, `:1156`).
 The firmware download takes seconds and sleeps on I2C, so it runs in a taskqueue thread;
 if the root file system is not mounted yet, it waits for the `mountroot` event.
 
-**Download** (`cs_fw_task()`, `:776`, then `cs_load_amp()`, `:698` for each amplifier), the same sequence as Linux:
+**Download** (`cs_fw_task()`, `:821`, then `cs_load_amp()`, `:743` for each amplifier), the same sequence as Linux:
 
-1. Pulse the reset line (`cs_hard_reset()`, `:764`), wake the amplifier, wait for the ROM firmware to boot.
+1. Pulse the reset line (`cs_hard_reset()`, `:809`), wake the amplifier, wait for the ROM firmware to boot.
 2. Ask the ROM firmware to shut down the DSP (mailbox `SHUTDOWN`).
-3. Write every region of the `.wmfw` file (`cs_write_wmfw()`, `:387`).
-4. Read the algorithm table back from XM (`cs_read_algs()`, `:426`) and write the `.bin` blocks at their algorithm bases (`cs_write_bin()`, `:459`).
+3. Write every region of the `.wmfw` file (`cs_write_wmfw()`, `:450`).
+4. Read the algorithm table back from XM (`cs_read_algs()`, `:489`) and write the `.bin` blocks at their algorithm bases (`cs_write_bin()`, `:522`).
 5. Reset into the new program, write the audio port setup, apply the calibration, send `AUDIO_REINIT`.
 
-Files are found by `cs_firmware_get()` (`:680`): first as a firmware(9) module image (`cirrus_cs35l54_b0_dsp1_misc_103c8d01_wmfw`), then as the raw file `cirrus/cs35l54-b0-dsp1-misc-103c8d01.wmfw`.
+Files are found by `cs_firmware_get()` (`:725`): first as a firmware(9) module image (`cirrus_cs35l54_b0_dsp1_misc_103c8d01_wmfw`), then as the raw file `cirrus/cs35l54-b0-dsp1-misc-103c8d01.wmfw`.
 
-**Calibration** (`cs_read_cal()`, `:534`, `cs_apply_cal()`, `:606`):
+**Calibration** (`cs_read_cal()`, `:579`, `cs_apply_cal()`, `:651`):
 each speaker's resistance was measured at the factory and stored in the UEFI variable `CirrusSmartAmpCalibrationData`, read with `efi_var_get()`.
 Each amplifier is matched to its entry by a silicon id read from its OTP memory.
 The values go into four controls of the protection algorithm (`CAL_AMBIENT`, `CAL_R`, `CAL_STATUS`, `CAL_CHECKSUM`),
-whose offsets come from the `.wmfw` metadata (`cs_find_ctl()`, `:566`).
+whose offsets come from the `.wmfw` metadata (`cs_find_ctl()`, `:611`).
 
-**Play and pause** (`cs_play()`, `:866`, `cs_stop()`, `:916`): per amplifier, mailbox `AUDIO_PLAY`, wait for power state PS0, enable the audio port inputs (as Linux `cs35l56_hda_play()` does); and the reverse.
+**Play and pause** (`cs_play()`, `:870`, `cs_stop()`, `:922`): per amplifier, mailbox `AUDIO_PLAY`, wait for power state PS0, enable the audio port inputs (as Linux `cs35l56_hda_play()` does); and the reverse.
 
 **Sysctls** (`dev.cs35l54.0.*`): `loaded` and `play` (read-only), `volume`, and `subsystem`, the `_SUB` it matches against the codec,
 so that a tool such as [hdaa2dot](../hdaa2dot) can draw the amplifiers behind the codec's speaker pin ([example](../soundsetup.md)).
 
-**Suspend and resume**: pause on suspend; on resume (`cs_resume_task()`, `:913`) download again if the amplifiers lost their program, otherwise restart a running stream.
+**Suspend and resume**: pause on suspend; on resume (`cs_resume_task()`, `:1006`) download again if the amplifiers lost their program, otherwise restart a running stream.
 
-### 3.2 Following the speaker stream: `hdaa.c` and `hdaa_speaker.h`
+### 3.2 Following the speaker stream: `hdaa.c` and `hdac.h`
 
 The amplifiers must play exactly when the codec plays to the speaker.
-`hdaa_channel_trigger()` now checks whether the channel's association contains a fixed internal speaker pin (`hdaa_as_has_speaker()`, `hdaa.c:2228`)
-and, after releasing the hdaa lock, fires an event (`hdaa.c:2276`):
+While `hdaa_audio_as_parse()` groups the pins into associations, it marks an association that contains a fixed internal speaker pin (`speaker`, `hdaa.c:3391`).
+`hdaa_channel_trigger()` (`hdaa.c:2223`) reads that mark and, after releasing the hdaa lock, fires an event (`hdaa.c:2248`), declared in `hdac.h:1027`:
 
 ```c
 if (speaker)
@@ -204,7 +204,7 @@ if (speaker)
 ```
 
 The amplifier driver registers for `hdaa_speaker`, ignores codecs whose subsystem id differs from its `_SUB`,
-and queues the I2C work to a task (`cs_speaker_event()`, `cs35l54.c:1029`): the handler runs in the trigger path and must not sleep.
+and queues the I2C work to a task (`cs_speaker_event()`, `cs35l54.c:1035`): the handler runs in the trigger path and must not sleep.
 
 ### 3.3 Installing the firmware: `fwget(8)` and the port
 
@@ -219,7 +219,7 @@ The port fetches the files from linux-firmware (tag 20261019) and installs them 
 it is the word after the end of the previous read; the next words are correct.
 Reading 0x4804, whose reset value is 0x28, returned 0x18180200, the value of 0x4808.
 Linux reads the same chips correctly. The cause is not found.
-The driver reads one extra word starting 4 bytes early and drops it (`cs_read()`, `cs35l54.c:265`), which is correct with or without the problem.
+The driver reads one extra word starting 4 bytes early and drops it (`cs_read()`, `cs35l54.c:266`), which is correct with or without the problem.
 
 **`device_get_property()` on an I2C child hangs the machine.**
 The first version read `cirrus,dev-index` with `device_get_property()`.
@@ -265,7 +265,8 @@ and the rebased driver passed the rows marked "rebased" below:
 | Real suspend-to-idle | untested |
 | Review changes (2026-11-23: layout, named constants, read-only `play`, probe over the ID table, one PLAY/PS0 loop), module swapped in with devd stopped | 4 amplifiers calibrated, firmware 3.11.18; `sysctl dev.cs35l54.0.play=1` refused (`oid 'dev.cs35l54.0.play' is read only`); `play` 0 -> 1 -> 0 around a tone; two 3 s 440 Hz tones measured through the microphones at 3.00 and 3.05 s ([cs35l54_tone_measure.py](cs35l54_tone_measure.py)); no PS0 or I2C error |
 | `buildkernel GENERIC` (review changes) | no warning |
-| Attach at boot (`kld_list`) | untested |
+| Review changes (2026-12-07: `sys/dev/sound/i2c/`, event in `hdac.h`, speaker mark at parse, module name `snd_cs35l54`, description in the ID table, declarations at the top), test kernel FreeBSD main 42dd1d75c5a9 plus the 2 commits | attaches at boot (devmatch, no `kld_list`): 4 amplifiers calibrated, firmware 3.11.18, `%desc: Cirrus Logic CS35L54 speaker amplifiers`; `play` 0 -> 1 during a 3 s tone on `pcm4`, 1 at 1 s after, 0 at 7 s after; `kldunload` then `kldload` downloads again; no PS0 or I2C error; tone through the microphones not measured (no `snd_acp` in that kernel) |
+| Driver compiled into the kernel (`device snd_cs35l54`, `iicbus`, `gpio` added to GENERIC) | links; `config` of amd64 and arm64 LINT selects the file, and it compiles for arm64; not booted |
 | Other laptops, other chips | untested |
 | `fwget` installing from a package repository | untested (package not in a repository) |
 
@@ -330,9 +331,15 @@ marked "done" are tested (section 4).
 | Only this model, or a generic name? | The driver uses only CS35L56-family registers and takes the platform and amplifier count from ACPI; what ties it to CS35L54 B0 is the one-entry HID table, the `cs35l54-b0` firmware prefix, the B0 revision check and two firmware register addresses that move on B2. Linux drives CS35L54/56/57 with one driver. | keep `snd_cs35l54`, the chip tested: Cirrus added the CS35L54 and CS35L57 to Linux's `cs35l56` driver in 2024 because they "have the same control interface as the CS35L56" ([patch](https://patches.linaro.org/project/alsa-devel/patch/20240308135900.603192-3-rf@opensource.cirrus.com/)), and Linux now covers CS35L54/56/57/63 with it ([docs](https://docs.kernel.org/sound/codecs/cs35l56.html)); `cs35l56` is only the first chip Linux supported, not a Cirrus family name. Adding a chip is an ID table entry with its type and per-revision addresses; rename if the maintainer prefers a family name |
 | dmesg of the sound devices | No complete boot log yet; attach at boot is untested (section 4). | done: log after loading the modules, above; attach at boot is still untested |
 | Structs and defines scattered | Defines, structs, prototypes and tables sit in several places; two values are inline (volume layout, ASP RX enable bits). | done: move all to the top, name the constants |
-| `hdaa_speaker.h`: why not an existing header? | `hdaa.h` needs sound(4) headers, `hdac.h` the generated `hdac_if.h`; the amplifier driver needs one typedef and one event, so a small header keeps it independent. `hdac.h` would work if preferred. | none unless asked |
+| `hdaa_speaker.h`: why not an existing header? | `hdaa.h` needs sound(4) headers, `hdac.h` the generated `hdac_if.h`; `hdac.h` works if the module builds `hdac_if.h`. | done (2026-12-07, christos chose `hdac.h`): typedef and event next to the `HDA_ACCESSOR` list, `hdac_if.h` in the module's SRCS |
 | Man page list "should be sorted" | SEE ALSO is already in mdoc(7) order (section, then name); `mandoc -Tlint` is clean. | ask which list is meant |
 | Volume encoding "magic" | USER_VOLUME bits 15:6, 10-bit two's complement, 0.25 dB steps, -100 to +12 dB (Linux `cs35l56.h`). | done: named constants |
 | Writable `play` sysctl | A test hook from before the hdaa event; writing 0 during a stream silences the speakers until the next stream. | done: read-only |
 | Traverse `cs35l54_ids[]` in probe | Probe checks only entry 0. | done: loop over the table, as iichid does |
 | Separate PS0 wait loop | Meant to start all amplifiers before waiting, but PS0 is reached at once (Linux trace); Linux does PLAY, PS0 wait, port enable per amplifier. | done: one loop |
+| Driver in `sys/dev/sound/pci/hda/` (2026-12-07) | It is an I2C and ACPI driver, not a PCI one. | done: `sys/dev/sound/i2c/cs35l54.c` |
+| No `sys/conf/files` or `NOTES` entry (2026-12-07) | Without them `device snd_cs35l54` does not work. | done: `optional snd_cs35l54 acpi efirt gpio iicbus snd_hda`, `NOTES` entry, man page in the plain `MAN=` list |
+| `DRIVER_MODULE()` says `cs35l54`, `KMOD` says `snd_cs35l54` (2026-12-07) | The module name differs from the file name. | done: `snd_cs35l54` in `DRIVER_MODULE()`, `MODULE_DEPEND()`, `MODULE_VERSION()`; the device stays `cs35l540` |
+| ID table without a description (2026-12-07) | `device_set_desc()` hardcodes the CS35L54 name. | done: `desc` field; name kept (the only chip tested, answered on the PR) |
+| `hdaa_as_has_speaker()` hardcodes 16 and walks the pins on every trigger (2026-12-07) | The pins and their configuration do not change after the association parse: quirks run before it, and a reconfig parses again into a new table. | done: the parse marks the association, the trigger reads the mark |
+| Declarations at the top (2026-12-07) | 16 loop variables were declared in `for`. | done: moved to the top of their functions |

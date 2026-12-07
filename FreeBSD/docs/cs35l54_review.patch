@@ -1,8 +1,8 @@
-From 580dafb2eff735537a85932e8207b6c5ab7b153e Mon Sep 17 00:00:00 2001
+From 2a3334ba33da3a7a6d685313c2691db0fab21c4c Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Wed, 11 Nov 2026 15:04:26 +0000
-Subject: [PATCH 1/2] hdaa: Add an event for internal speaker stream start and
- stop
+Subject: [PATCH 1/2] snd_hda: Add an event for internal speaker stream start
+ and stop
 
 Some laptops put smart amplifiers between the HDA codec and the
 speakers.  Those amplifiers sit on another bus (I2C here) and stay
@@ -13,56 +13,20 @@ Fire an hdaa_speaker event, outside the hdaa lock, when a playback
 channel whose association contains a fixed internal speaker pin starts
 or stops.  The event carries the codec subsystem id so the amplifier
 driver can match its own platform.
+
+Reviewed by:	christos
+Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/127
 ---
- sys/dev/sound/pci/hda/hdaa.c         | 35 ++++++++++++++++++++++++++++
- sys/dev/sound/pci/hda/hdaa_speaker.h | 22 +++++++++++++++++
- 2 files changed, 57 insertions(+)
- create mode 100644 sys/dev/sound/pci/hda/hdaa_speaker.h
+ sys/dev/sound/pci/hda/hdaa.c | 16 ++++++++++++++++
+ sys/dev/sound/pci/hda/hdaa.h |  1 +
+ sys/dev/sound/pci/hda/hdac.h | 12 ++++++++++++
+ 3 files changed, 29 insertions(+)
 
 diff --git a/sys/dev/sound/pci/hda/hdaa.c b/sys/dev/sound/pci/hda/hdaa.c
-index b91864d45dba..1504b44aafe2 100644
+index b91864d45dba..58a17ffdadac 100644
 --- a/sys/dev/sound/pci/hda/hdaa.c
 +++ b/sys/dev/sound/pci/hda/hdaa.c
-@@ -44,6 +44,7 @@
- #include <dev/sound/pci/hda/hdac.h>
- #include <dev/sound/pci/hda/hdaa.h>
- #include <dev/sound/pci/hda/hda_reg.h>
-+#include <dev/sound/pci/hda/hdaa_speaker.h>
- 
- #include "mixer_if.h"
- 
-@@ -2219,10 +2220,38 @@ hdaa_channel_start(struct hdaa_chan *ch)
- 	return (0);
- }
- 
-+/*
-+ * True if the association drives a fixed internal speaker, which may sit
-+ * behind external amplifiers that must follow the stream.
-+ */
-+static bool
-+hdaa_as_has_speaker(struct hdaa_devinfo *devinfo, struct hdaa_audio_as *as)
-+{
-+	struct hdaa_widget *w;
-+	uint32_t conf;
-+
-+	for (int i = 0; i < 16; i++) {
-+		if (as->pins[i] <= 0)
-+			continue;
-+		w = hdaa_widget_get(devinfo, as->pins[i]);
-+		if (w == NULL ||
-+		    w->type != HDA_PARAM_AUDIO_WIDGET_CAP_TYPE_PIN_COMPLEX)
-+			continue;
-+		conf = w->wclass.pin.config;
-+		if ((conf & HDA_CONFIG_DEFAULTCONF_DEVICE_MASK) ==
-+		    HDA_CONFIG_DEFAULTCONF_DEVICE_SPEAKER &&
-+		    (conf & HDA_CONFIG_DEFAULTCONF_CONNECTIVITY_MASK) ==
-+		    HDA_CONFIG_DEFAULTCONF_CONNECTIVITY_FIXED)
-+			return (true);
-+	}
-+	return (false);
-+}
-+
- static int
+@@ -2223,6 +2223,7 @@ static int
  hdaa_channel_trigger(kobj_t obj, void *data, int go)
  {
  	struct hdaa_chan *ch = data;
@@ -70,12 +34,12 @@ index b91864d45dba..1504b44aafe2 100644
  	int error = 0;
  
  	if (!PCMTRIG_COMMON(go))
-@@ -2240,7 +2269,13 @@ hdaa_channel_trigger(kobj_t obj, void *data, int go)
+@@ -2240,7 +2241,13 @@ hdaa_channel_trigger(kobj_t obj, void *data, int go)
  	default:
  		break;
  	}
 +	speaker = error == 0 && ch->dir == PCMDIR_PLAY &&
-+	    hdaa_as_has_speaker(ch->devinfo, &ch->devinfo->as[ch->as]);
++	    ch->devinfo->as[ch->as].speaker;
  	hdaa_unlock(ch->devinfo);
 +	if (speaker)
 +		EVENTHANDLER_INVOKE(hdaa_speaker, ch->devinfo->dev,
@@ -84,23 +48,51 @@ index b91864d45dba..1504b44aafe2 100644
  
  	return (error);
  }
-diff --git a/sys/dev/sound/pci/hda/hdaa_speaker.h b/sys/dev/sound/pci/hda/hdaa_speaker.h
-new file mode 100644
-index 000000000000..078024edeb7e
---- /dev/null
-+++ b/sys/dev/sound/pci/hda/hdaa_speaker.h
-@@ -0,0 +1,22 @@
-+/*-
-+ * SPDX-License-Identifier: BSD-2-Clause
-+ *
-+ * Copyright (c) 2026 Olivier Cochard <olivier@FreeBSD.org>
-+ */
+@@ -3373,6 +3380,15 @@ hdaa_audio_as_parse(struct hdaa_devinfo *devinfo)
+ 				if (HDA_PARAM_PIN_CAP_DP(w->wclass.pin.cap))
+ 					as[cnt].digital |= 0x4;
+ 			}
++			/*
++			 * A fixed internal speaker may sit behind external
++			 * amplifiers that must follow the stream.
++			 */
++			if (type == HDA_CONFIG_DEFAULTCONF_DEVICE_SPEAKER &&
++			    (w->wclass.pin.config &
++			    HDA_CONFIG_DEFAULTCONF_CONNECTIVITY_MASK) ==
++			    HDA_CONFIG_DEFAULTCONF_CONNECTIVITY_FIXED)
++				as[cnt].speaker = 1;
+ 			if (as[cnt].location == -1) {
+ 				as[cnt].location =
+ 				    HDA_CONFIG_DEFAULTCONF_LOCATION(w->wclass.pin.config);
+diff --git a/sys/dev/sound/pci/hda/hdaa.h b/sys/dev/sound/pci/hda/hdaa.h
+index 9d6501fb601c..4e9135c65878 100644
+--- a/sys/dev/sound/pci/hda/hdaa.h
++++ b/sys/dev/sound/pci/hda/hdaa.h
+@@ -162,6 +162,7 @@ struct hdaa_audio_as {
+ 	int chans[2];
+ 	int location;	/* Pins location, if all have the same */
+ 	int mixed;	/* Mixed/multiplexed recording, not multichannel. */
++	uint8_t speaker;	/* Has a fixed internal speaker pin. */
+ 	struct hdaa_pcm_devinfo *pdevinfo;
+ };
+ 
+diff --git a/sys/dev/sound/pci/hda/hdac.h b/sys/dev/sound/pci/hda/hdac.h
+index c1b40832ad26..de34ec969840 100644
+--- a/sys/dev/sound/pci/hda/hdac.h
++++ b/sys/dev/sound/pci/hda/hdac.h
+@@ -29,6 +29,8 @@
+ #ifndef _HDAC_H_
+ #define _HDAC_H_
+ 
++#include <sys/_eventhandler.h>
 +
-+#ifndef _HDAA_SPEAKER_H_
-+#define	_HDAA_SPEAKER_H_
-+
-+#include <sys/eventhandler.h>
-+
+ #include "hdac_if.h"
+ 
+ /****************************************************************************
+@@ -1014,6 +1016,16 @@ HDA_ACCESSOR(node_type,		NODE_TYPE,	uint8_t);
+ HDA_ACCESSOR(dma_nocache,	DMA_NOCACHE,	uint8_t);
+ HDA_ACCESSOR(stripes_mask,	STRIPES_MASK,	uint8_t);
+ 
 +/*
 + * Fired by hdaa(4) when a playback stream to a fixed internal speaker pin
 + * starts or stops, outside of any hdaa lock.  Drivers of external speaker
@@ -111,12 +103,14 @@ index 000000000000..078024edeb7e
 +    bool active);
 +EVENTHANDLER_DECLARE(hdaa_speaker, hdaa_speaker_fn);
 +
-+#endif /* _HDAA_SPEAKER_H_ */
+ #define PCIS_MULTIMEDIA_HDA    0x03
+ 
+ #endif
 -- 
-2.56.0
+2.56.1
 
 
-From e1a757990d4aba8a8e4307f26afff10dc5bedc5f Mon Sep 17 00:00:00 2001
+From 2e48e627255355ab31b6b518ae221145c3e04a37 Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Sun, 22 Nov 2026 12:15:22 +0100
 Subject: [PATCH 2/2] sound: Add snd_cs35l54 for HDA side speaker amplifiers
@@ -131,45 +125,42 @@ through firmware(9), as module images or raw files, deferring to
 mountroot when attached early, and applies the factory calibration
 from UEFI.  It starts and pauses the amplifiers with the internal
 speaker stream of hdaa(4), keeping them ready for a few seconds between
-streams, and handles suspend and resume.  devmatch(8) loads it.  It is
-built on amd64 only, as it uses the EFI runtime services.
+streams, and handles suspend and resume.  devmatch(8) loads it.  The
+module is built on amd64 only, where it is tested.
+
+Reviewed by:	christos
+Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/127
 ---
- share/man/man4/Makefile                   |    2 +
- share/man/man4/snd_cs35l54.4              |  156 +++
- sys/dev/sound/pci/hda/cs35l54.c           | 1313 +++++++++++++++++++++
+ share/man/man4/Makefile                   |    1 +
+ share/man/man4/snd_cs35l54.4              |  165 +++
+ sys/conf/NOTES                            |    2 +
+ sys/conf/files                            |    1 +
+ sys/dev/sound/i2c/cs35l54.c               | 1317 +++++++++++++++++++++
  sys/modules/sound/driver/Makefile         |    4 +
- sys/modules/sound/driver/cs35l54/Makefile |    8 +
- 5 files changed, 1483 insertions(+)
+ sys/modules/sound/driver/cs35l54/Makefile |    9 +
+ 7 files changed, 1499 insertions(+)
  create mode 100644 share/man/man4/snd_cs35l54.4
- create mode 100644 sys/dev/sound/pci/hda/cs35l54.c
+ create mode 100644 sys/dev/sound/i2c/cs35l54.c
  create mode 100644 sys/modules/sound/driver/cs35l54/Makefile
 
 diff --git a/share/man/man4/Makefile b/share/man/man4/Makefile
-index 4a39645fcba3..f26e05537f53 100644
+index 0dee4adad6e8..c6b40af44c2f 100644
 --- a/share/man/man4/Makefile
 +++ b/share/man/man4/Makefile
-@@ -570,6 +570,7 @@ MAN=	aac.4 \
+@@ -571,6 +571,7 @@ MAN=	aac.4 \
  	snd_als4000.4 \
  	snd_atiixp.4 \
  	snd_cmi.4 \
-+	${_snd_cs35l54.4} \
++	snd_cs35l54.4 \
  	snd_cs4281.4 \
  	snd_csa.4 \
  	snd_dummy.4 \
-@@ -967,6 +968,7 @@ _qlxgbe.4=	qlxgbe.4
- _qlnxe.4=	qlnxe.4
- _sfxge.4=	sfxge.4
- _smartpqi.4=	smartpqi.4
-+_snd_cs35l54.4=	snd_cs35l54.4
- _sume.4=	sume.4
- 
- MLINKS+=iwx.4 if_iwx.4
 diff --git a/share/man/man4/snd_cs35l54.4 b/share/man/man4/snd_cs35l54.4
 new file mode 100644
-index 000000000000..c5b70bf3c2a8
+index 000000000000..e156569bbe46
 --- /dev/null
 +++ b/share/man/man4/snd_cs35l54.4
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,165 @@
 +.\"
 +.\" SPDX-License-Identifier: BSD-2-Clause
 +.\"
@@ -203,9 +194,19 @@ index 000000000000..c5b70bf3c2a8
 +.Nm snd_cs35l54
 +.Nd "Cirrus Logic CS35L54 speaker amplifier driver"
 +.Sh SYNOPSIS
-+The driver is loaded at boot by
++To compile this driver into the kernel, place the following lines in your
++kernel configuration file:
++.Bd -ragged -offset indent
++.Cd "device sound"
++.Cd "device snd_hda"
++.Cd "device iicbus"
++.Cd "device gpio"
++.Cd "device snd_cs35l54"
++.Ed
++.Pp
++Otherwise
 +.Xr devmatch 8
-+when the amplifiers are present.
++loads the driver as a module at boot when the amplifiers are present.
 +To load it explicitly, place the following line in
 +.Xr rc.conf 5 :
 +.Bd -literal -offset indent
@@ -279,8 +280,7 @@ index 000000000000..c5b70bf3c2a8
 +.It Va dev.cs35l54.%d.loaded
 +Read-only, 1 once the firmware is downloaded.
 +.It Va dev.cs35l54.%d.play
-+1 while the amplifiers play.
-+Writing 1 or 0 starts or pauses them by hand, for tests.
++Read-only, 1 while the amplifiers play.
 +.It Va dev.cs35l54.%d.subsystem
 +Read-only, the platform subsystem id from ACPI, in lower case:
 +the amplifiers follow the speaker stream of the HDA codec with this
@@ -326,12 +326,44 @@ index 000000000000..c5b70bf3c2a8
 +Only the HP ZBook Ultra G1a has been tested.
 +CS35L56 and CS35L57 amplifiers, speaker-id variants, and SPI or SoundWire
 +attachment are not supported.
-diff --git a/sys/dev/sound/pci/hda/cs35l54.c b/sys/dev/sound/pci/hda/cs35l54.c
+diff --git a/sys/conf/NOTES b/sys/conf/NOTES
+index c535aefc79ef..c81b1f9dcb88 100644
+--- a/sys/conf/NOTES
++++ b/sys/conf/NOTES
+@@ -2112,6 +2112,7 @@ device		sound
+ # snd_als4000:		Avance Logic ALS4000 PCI.
+ # snd_atiixp:		ATI IXP 200/300/400 PCI.
+ # snd_cmi:		CMedia CMI8338/CMI8738 PCI.
++# snd_cs35l54:		Cirrus Logic CS35L54 speaker amplifiers (I2C, ACPI).
+ # snd_cs4281:		Crystal Semiconductor CS4281 PCI.
+ # snd_csa:		Crystal Semiconductor CS461x/428x PCI. (except
+ #			4281)
+@@ -2143,6 +2144,7 @@ device		sound
+ device		snd_als4000
+ device		snd_atiixp
+ device		snd_cmi
++device		snd_cs35l54
+ device		snd_cs4281
+ device		snd_csa
+ device		snd_dummy
+diff --git a/sys/conf/files b/sys/conf/files
+index 3cda473a3b07..e0666e8b36a4 100644
+--- a/sys/conf/files
++++ b/sys/conf/files
+@@ -3218,6 +3218,7 @@ dev/smc/if_smc.c		optional smc
+ dev/smc/if_smc_acpi.c		optional smc acpi
+ dev/smc/if_smc_fdt.c		optional smc fdt
+ dev/snp/snp.c			optional snp
++dev/sound/i2c/cs35l54.c		optional snd_cs35l54 acpi efirt gpio iicbus snd_hda
+ dev/sound/pci/als4000.c		optional snd_als4000 pci
+ dev/sound/pci/atiixp.c		optional snd_atiixp pci
+ dev/sound/pci/cmi.c		optional snd_cmi pci
+diff --git a/sys/dev/sound/i2c/cs35l54.c b/sys/dev/sound/i2c/cs35l54.c
 new file mode 100644
-index 000000000000..e1a131b68457
+index 000000000000..4114404cae89
 --- /dev/null
-+++ b/sys/dev/sound/pci/hda/cs35l54.c
-@@ -0,0 +1,1313 @@
++++ b/sys/dev/sound/i2c/cs35l54.c
+@@ -0,0 +1,1317 @@
 +/*-
 + * SPDX-License-Identifier: BSD-2-Clause
 + *
@@ -374,6 +406,7 @@ index 000000000000..e1a131b68457
 +#include <sys/bus.h>
 +#include <sys/ctype.h>
 +#include <sys/efi.h>
++#include <sys/eventhandler.h>
 +#include <sys/firmware.h>
 +#include <sys/gpio.h>
 +#include <sys/kernel.h>
@@ -384,12 +417,11 @@ index 000000000000..e1a131b68457
 +#include <sys/sysctl.h>
 +#include <sys/taskqueue.h>
 +
-+#include <contrib/dev/acpica/include/acpi.h>
 +#include <dev/acpica/acpivar.h>
 +#include <dev/gpio/gpiobusvar.h>
 +#include <dev/iicbus/iicbus.h>
 +#include <dev/iicbus/iiconf.h>
-+#include <dev/sound/pci/hda/hdaa_speaker.h>
++#include <dev/sound/pci/hda/hdac.h>
 +
 +#define	CS_MAX_AMPS		4
 +
@@ -438,10 +470,84 @@ index 000000000000..e1a131b68457
 +#define	CS_MAX_ALGS		64
 +#define	CS_RAW_CHUNK		4096
 +
++/* ASP1_ENABLES1: receive slots 1 and 2, then one transmit bit per slot. */
++#define	CS_ASP_RX1_EN		(1u << 16)
++#define	CS_ASP_RX2_EN		(1u << 17)
++
++/* USER_VOLUME bits 15:6: two's complement, 0.25 dB steps, -100 to +12 dB. */
++#define	CS_VOLUME_MIN		(-400)
++#define	CS_VOLUME_MAX		48
++#define	CS_VOLUME_MASK		0x3FF
++#define	CS_VOLUME_SHIFT		6
++
++/* Speaker calibration: silicon id register, algorithm, UEFI variable size. */
++#define	CS_OTP_UID		0x00300D4
++#define	CS_CAL_ALG		0x9F210
++#define	CS_CAL_MAX		4096
++
++/*
++ * After the stream stops, keep playing for CS_PAUSE_DELAY, then stay set
++ * up for CS_READY_DELAY before allowing hibernation, so that a new stream
++ * starts at once.
++ */
++#define	CS_PAUSE_DELAY		(hz)
++#define	CS_READY_DELAY		(3 * hz)
++
 +struct cs_reg_val {
 +	uint32_t	reg;
 +	uint32_t	val;
 +};
++
++struct cs_alg {
++	uint32_t	id;
++	uint32_t	xm_base;
++	uint32_t	ym_base;
++};
++
++struct cs35l54_softc {
++	device_t	dev;
++	struct sx	lock;
++	struct task	fw_task;
++	struct task	play_task;
++	struct task	resume_task;
++	struct timeout_task idle_task;
++	eventhandler_tag speaker_tag;
++	eventhandler_tag mountroot_tag;
++	gpio_pin_t	reset;
++	char		sub[16];	/* ACPI _SUB, lower case */
++	uint32_t	subsystem;	/* _SUB, as HDA reports it */
++	uint16_t	addr[CS_MAX_AMPS];
++	int		namps;
++	int		volume;		/* dB */
++	bool		loaded;
++	bool		playing;
++	bool		ready;		/* set up, cannot hibernate */
++	bool		stream;		/* HDA speaker stream on */
++	bool		detaching;
++	bool		suspended;
++};
++
++struct cs_cal_entry {
++	uint32_t	target[2];	/* silicon id, low word first */
++	uint32_t	time[2];
++	int8_t		ambient;	/* degrees C */
++	uint8_t		status;
++	uint16_t	calr;
++} __packed;
++
++struct cs_cal_data {
++	uint32_t	size;
++	uint32_t	count;
++	struct cs_cal_entry entry[];
++} __packed;
++
++struct cs_gpio_res {
++	ACPI_HANDLE	ctrl;
++	uint32_t	pin;
++};
++
++static int	cs_set_playing(struct cs35l54_softc *sc, bool on);
++static int	cs_stop(struct cs35l54_softc *sc);
 +
 +/*
 + * Registers set after each boot of the amplifier firmware, in address
@@ -477,44 +583,13 @@ index 000000000000..e1a131b68457
 +	{ CS_POSTURE, 0x00000000 },
 +};
 +
-+struct cs_alg {
-+	uint32_t	id;
-+	uint32_t	xm_base;
-+	uint32_t	ym_base;
++static const struct {
++	const char	*hid;
++	const char	*desc;
++} cs35l54_ids[] = {
++	{ "CSC3554", "Cirrus Logic CS35L54 speaker amplifiers" },
++	{ NULL, NULL },
 +};
-+
-+struct cs35l54_softc {
-+	device_t	dev;
-+	struct sx	lock;
-+	struct task	fw_task;
-+	struct task	play_task;
-+	struct task	resume_task;
-+	struct timeout_task idle_task;
-+	eventhandler_tag speaker_tag;
-+	eventhandler_tag mountroot_tag;
-+	gpio_pin_t	reset;
-+	char		sub[16];	/* ACPI _SUB, lower case */
-+	uint32_t	subsystem;	/* _SUB, as HDA reports it */
-+	uint16_t	addr[CS_MAX_AMPS];
-+	int		namps;
-+	int		volume;		/* dB */
-+	bool		loaded;
-+	bool		playing;
-+	bool		ready;		/* set up, cannot hibernate */
-+	bool		stream;		/* HDA speaker stream on */
-+	bool		detaching;
-+	bool		suspended;
-+};
-+
-+static int	cs_set_playing(struct cs35l54_softc *sc, bool on);
-+
-+/*
-+ * After the stream stops, keep playing for CS_PAUSE_DELAY, then stay set
-+ * up for CS_READY_DELAY before allowing hibernation, so that a new stream
-+ * starts at once.
-+ */
-+#define	CS_PAUSE_DELAY		(hz)
-+#define	CS_READY_DELAY		(3 * hz)
 +
 +static int
 +cs_sleep(int us)
@@ -559,6 +634,7 @@ index 000000000000..e1a131b68457
 +{
 +	struct iic_msg msgs[2];
 +	uint8_t w[4], *r;
++	size_t i;
 +	int error;
 +
 +	if (reg < 4)
@@ -569,7 +645,7 @@ index 000000000000..e1a131b68457
 +	msgs[1] = (struct iic_msg){ addr << 1, IIC_M_RD, 4 * (n + 1), r };
 +	error = iicbus_transfer_excl(sc->dev, msgs, nitems(msgs), IIC_WAIT);
 +	if (error == 0)
-+		for (size_t i = 0; i < n; i++)
++		for (i = 0; i < n; i++)
 +			out[i] = cs_be32(r + 4 * (i + 1));
 +	free(r, M_TEMP);
 +	return (error);
@@ -621,9 +697,10 @@ index 000000000000..e1a131b68457
 +cs_wr_seq(struct cs35l54_softc *sc, uint16_t addr,
 +    const struct cs_reg_val *seq, size_t n)
 +{
++	size_t i;
 +	int error;
 +
-+	for (size_t i = 0; i < n; i++)
++	for (i = 0; i < n; i++)
 +		if ((error = cs_wr32(sc, addr, seq[i].reg, seq[i].val)) != 0)
 +			return (error);
 +	return (0);
@@ -635,8 +712,9 @@ index 000000000000..e1a131b68457
 +    int step, int timeout, uint32_t *last)
 +{
 +	uint32_t val = ~want;
++	int t;
 +
-+	for (int t = 0; t <= timeout; t += step) {
++	for (t = 0; t <= timeout; t += step) {
 +		if (cs_rd32(sc, addr, reg, &val) == 0 && val == want)
 +			break;
 +		cs_sleep(step);
@@ -778,7 +856,7 @@ index 000000000000..e1a131b68457
 +    int *nalgs)
 +{
 +	uint32_t hdr[10], end, *list;
-+	int error, n;
++	int error, i, n;
 +
 +	if ((error = cs_read(sc, addr, CS_XM_UNPACKED24, hdr, 10)) != 0)
 +		return (error);
@@ -792,7 +870,7 @@ index 000000000000..e1a131b68457
 +	error = cs_read(sc, addr, CS_XM_UNPACKED24 + 40, list, n * 6);
 +	if (error == 0) {
 +		algs[0] = (struct cs_alg){ hdr[3], hdr[5], hdr[7] };
-+		for (int i = 0; i < n; i++)
++		for (i = 0; i < n; i++)
 +			algs[i + 1] = (struct cs_alg){ list[6 * i],
 +			    list[6 * i + 2], list[6 * i + 4] };
 +		*nalgs = n + 1;
@@ -863,24 +941,6 @@ index 000000000000..e1a131b68457
 + * CirrusSmartAmpCalibrationData: one entry per amplifier, matched by the
 + * amplifier silicon id, or by index when the entry has no id.
 + */
-+#define	CS_OTP_UID		0x00300D4
-+#define	CS_CAL_ALG		0x9F210
-+#define	CS_CAL_MAX		4096
-+
-+struct cs_cal_entry {
-+	uint32_t	target[2];	/* silicon id, low word first */
-+	uint32_t	time[2];
-+	int8_t		ambient;	/* degrees C */
-+	uint8_t		status;
-+	uint16_t	calr;
-+} __packed;
-+
-+struct cs_cal_data {
-+	uint32_t	size;
-+	uint32_t	count;
-+	struct cs_cal_entry entry[];
-+} __packed;
-+
 +static struct cs_cal_data *
 +cs_read_cal(struct cs35l54_softc *sc)
 +{
@@ -889,10 +949,10 @@ index 000000000000..e1a131b68457
 +	    { 0xb4, 0x3d, 0x93, 0xfe, 0x5a, 0xa3, 0x5d, 0xb3 } };
 +	uint16_t name[nitems(vname)];
 +	struct cs_cal_data *cal;
-+	size_t len = CS_CAL_MAX;
++	size_t i, len = CS_CAL_MAX;
 +	int error;
 +
-+	for (size_t i = 0; i < nitems(vname); i++)
++	for (i = 0; i < nitems(vname); i++)
 +		name[i] = vname[i];
 +	cal = malloc(CS_CAL_MAX, M_TEMP, M_WAITOK);
 +	error = efi_var_get(name, &guid, NULL, &len, cal);
@@ -1131,7 +1191,7 @@ index 000000000000..e1a131b68457
 +	struct cs_cal_data *cal;
 +	uint32_t ver;
 +	char name[64];
-+	int error = 0;
++	int error = 0, i;
 +
 +	snprintf(name, sizeof(name), "cs35l54-b0-dsp1-misc-%s.wmfw", sc->sub);
 +	if ((wmfw = cs_firmware_get(sc, name)) == NULL)
@@ -1139,7 +1199,7 @@ index 000000000000..e1a131b68457
 +	cal = cs_read_cal(sc);
 +	sx_xlock(&sc->lock);
 +	cs_hard_reset(sc);
-+	for (int i = 0; i < sc->namps && error == 0 && !sc->detaching; i++)
++	for (i = 0; i < sc->namps && error == 0 && !sc->detaching; i++)
 +		error = cs_load_amp(sc, i, wmfw, cal);
 +	if (error == 0 && !sc->detaching) {
 +		sc->loaded = true;
@@ -1151,7 +1211,7 @@ index 000000000000..e1a131b68457
 +		if (sc->stream)
 +			(void)cs_set_playing(sc, true);
 +		else
-+			for (int i = 0; i < sc->namps; i++)
++			for (i = 0; i < sc->namps; i++)
 +				(void)cs_mbox(sc, sc->addr[i],
 +				    CS_MBOX_ALLOW_HIB);
 +		if (cs_rd32(sc, sc->addr[0], CS_FW_VER, &ver) == 0)
@@ -1167,45 +1227,40 @@ index 000000000000..e1a131b68457
 +static uint32_t
 +cs_volume_raw(int db)
 +{
-+	int q = MAX(-400, MIN(48, db * 4));	/* 0.25 dB steps */
++	int q = MAX(CS_VOLUME_MIN, MIN(CS_VOLUME_MAX, db * 4));
 +
-+	return (((uint32_t)q & 0x3FF) << 6);
++	return (((uint32_t)q & CS_VOLUME_MASK) << CS_VOLUME_SHIFT);
 +}
-+
-+static int	cs_stop(struct cs35l54_softc *sc);
 +
 +static int
 +cs_play(struct cs35l54_softc *sc)
 +{
 +	uint16_t addr;
-+	int error;
++	int error, i;
 +
 +	sx_assert(&sc->lock, SA_XLOCKED);
 +	if (!sc->ready) {
 +		/* Wake them all first, so that they boot in parallel. */
-+		for (int i = 0; i < sc->namps; i++)
++		for (i = 0; i < sc->namps; i++)
 +			cs_wake(sc, sc->addr[i]);
-+		for (int i = 0; i < sc->namps; i++)
++		for (i = 0; i < sc->namps; i++)
 +			if ((error = cs_wait_boot(sc, sc->addr[i])) != 0 ||
 +			    (error = cs_setup(sc, sc->addr[i])) != 0)
 +				goto fail;
 +		sc->ready = true;
 +	}
-+	for (int i = 0; i < sc->namps; i++) {
++	for (i = 0; i < sc->namps; i++) {
 +		addr = sc->addr[i];
 +		if ((error = cs_wr32(sc, addr, CS_USER_VOLUME,
 +		    cs_volume_raw(sc->volume))) != 0 ||
 +		    (error = cs_mbox(sc, addr, CS_MBOX_PLAY)) != 0)
 +			goto fail;
-+	}
-+	for (int i = 0; i < sc->namps; i++) {
-+		addr = sc->addr[i];
 +		if (cs_poll(sc, addr, CS_ACTUAL_PS, 0, 500, 50000, NULL) != 0)
 +			device_printf(sc->dev, "0x%02x: PS0 not reached\n",
 +			    addr);
 +		/* ASP1 RX1 and RX2 in, one TX slot per amplifier. */
 +		error = cs_wr32(sc, addr, CS_ASP1_ENABLES1,
-+		    0x00030000 | 1u << i);
++		    CS_ASP_RX1_EN | CS_ASP_RX2_EN | 1u << i);
 +		if (error != 0)
 +			goto fail;
 +	}
@@ -1220,8 +1275,10 @@ index 000000000000..e1a131b68457
 +static void
 +cs_pause(struct cs35l54_softc *sc)
 +{
++	int i;
++
 +	sx_assert(&sc->lock, SA_XLOCKED);
-+	for (int i = 0; i < sc->namps; i++) {
++	for (i = 0; i < sc->namps; i++) {
 +		(void)cs_mbox(sc, sc->addr[i], CS_MBOX_PAUSE);
 +		(void)cs_wr32(sc, sc->addr[i], CS_ASP1_ENABLES1, 0);
 +	}
@@ -1231,10 +1288,10 @@ index 000000000000..e1a131b68457
 +cs_stop(struct cs35l54_softc *sc)
 +{
 +	uint16_t addr;
-+	int error, ret = 0;
++	int error, i, ret = 0;
 +
 +	sx_assert(&sc->lock, SA_XLOCKED);
-+	for (int i = 0; i < sc->namps; i++) {
++	for (i = 0; i < sc->namps; i++) {
 +		addr = sc->addr[i];
 +		cs_wake(sc, addr);
 +		if ((error = cs_mbox(sc, addr, CS_MBOX_PAUSE)) != 0 ||
@@ -1261,22 +1318,6 @@ index 000000000000..e1a131b68457
 +		error = cs_stop(sc);
 +		sc->playing = false;
 +	}
-+	return (error);
-+}
-+
-+static int
-+cs_sysctl_play(SYSCTL_HANDLER_ARGS)
-+{
-+	struct cs35l54_softc *sc = arg1;
-+	int error, val;
-+
-+	val = sc->playing;
-+	error = sysctl_handle_int(oidp, &val, 0, req);
-+	if (error != 0 || req->newptr == NULL)
-+		return (error);
-+	sx_xlock(&sc->lock);
-+	error = cs_set_playing(sc, val != 0);
-+	sx_xunlock(&sc->lock);
 +	return (error);
 +}
 +
@@ -1371,7 +1412,7 @@ index 000000000000..e1a131b68457
 +cs_sysctl_volume(SYSCTL_HANDLER_ARGS)
 +{
 +	struct cs35l54_softc *sc = arg1;
-+	int error, val;
++	int error, i, val;
 +
 +	val = sc->volume;
 +	error = sysctl_handle_int(oidp, &val, 0, req);
@@ -1381,7 +1422,7 @@ index 000000000000..e1a131b68457
 +		return (EINVAL);
 +	sx_xlock(&sc->lock);
 +	sc->volume = val;
-+	for (int i = 0; sc->playing && i < sc->namps && error == 0; i++)
++	for (i = 0; sc->playing && i < sc->namps && error == 0; i++)
 +		error = cs_wr32(sc, sc->addr[i], CS_USER_VOLUME,
 +		    cs_volume_raw(val));
 +	sx_xunlock(&sc->lock);
@@ -1399,17 +1440,18 @@ index 000000000000..e1a131b68457
 +{
 +	ACPI_BUFFER buf = { ACPI_ALLOCATE_BUFFER, NULL };
 +	ACPI_OBJECT *dsd, *props, *prop, *key, *val, *e;
-+	int error = ENXIO;
++	u_int i, j;
++	int error = ENXIO, k;
 +
 +	if (ACPI_FAILURE(AcpiEvaluateObjectTyped(acpi_get_handle(sc->dev),
 +	    "_DSD", NULL, &buf, ACPI_TYPE_PACKAGE)))
 +		return (ENXIO);
 +	dsd = buf.Pointer;
-+	for (u_int i = 1; i < dsd->Package.Count && error != 0; i += 2) {
++	for (i = 1; i < dsd->Package.Count && error != 0; i += 2) {
 +		props = &dsd->Package.Elements[i];
 +		if (props->Type != ACPI_TYPE_PACKAGE)
 +			continue;
-+		for (u_int j = 0; j < props->Package.Count; j++) {
++		for (j = 0; j < props->Package.Count; j++) {
 +			prop = &props->Package.Elements[j];
 +			if (prop->Type != ACPI_TYPE_PACKAGE ||
 +			    prop->Package.Count != 2)
@@ -1423,7 +1465,7 @@ index 000000000000..e1a131b68457
 +				break;
 +			sc->namps = MIN(val->Package.Count, CS_MAX_AMPS);
 +			error = 0;
-+			for (int k = 0; k < sc->namps; k++) {
++			for (k = 0; k < sc->namps; k++) {
 +				e = &val->Package.Elements[k];
 +				if (e->Type != ACPI_TYPE_INTEGER) {
 +					error = ENXIO;
@@ -1457,11 +1499,6 @@ index 000000000000..e1a131b68457
 +	AcpiOsFree(buf.Pointer);
 +	return (0);
 +}
-+
-+struct cs_gpio_res {
-+	ACPI_HANDLE	ctrl;
-+	uint32_t	pin;
-+};
 +
 +static ACPI_STATUS
 +cs_find_gpio_cb(ACPI_RESOURCE *res, void *arg)
@@ -1498,22 +1535,21 @@ index 000000000000..e1a131b68457
 +	}
 +}
 +
-+static const struct {
-+	const char	*hid;
-+} cs35l54_ids[] = {
-+	{ "CSC3554" },
-+	{ NULL },
-+};
-+
 +static int
 +cs35l54_probe(device_t dev)
 +{
 +	ACPI_HANDLE handle;
++	int i;
 +
-+	if ((handle = acpi_get_handle(dev)) == NULL ||
-+	    acpi_MatchHid(handle, cs35l54_ids[0].hid) == ACPI_MATCHHID_NOMATCH)
++	if ((handle = acpi_get_handle(dev)) == NULL)
 +		return (ENXIO);
-+	device_set_desc(dev, "Cirrus Logic CS35L54 speaker amplifiers");
++	for (i = 0; cs35l54_ids[i].hid != NULL; i++)
++		if (acpi_MatchHid(handle, cs35l54_ids[i].hid) !=
++		    ACPI_MATCHHID_NOMATCH)
++			break;
++	if (cs35l54_ids[i].hid == NULL)
++		return (ENXIO);
++	device_set_desc(dev, cs35l54_ids[i].desc);
 +	return (BUS_PROBE_DEFAULT);
 +}
 +
@@ -1550,9 +1586,8 @@ index 000000000000..e1a131b68457
 +	    sc, EVENTHANDLER_PRI_ANY);
 +
 +	tree = SYSCTL_CHILDREN(device_get_sysctl_tree(dev));
-+	SYSCTL_ADD_PROC(ctx, tree, OID_AUTO, "play",
-+	    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, sc, 0, cs_sysctl_play,
-+	    "I", "Amplifiers playing (1) or paused (0)");
++	SYSCTL_ADD_BOOL(ctx, tree, OID_AUTO, "play", CTLFLAG_RD,
++	    &sc->playing, 0, "Amplifiers playing");
 +	SYSCTL_ADD_PROC(ctx, tree, OID_AUTO, "volume",
 +	    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, sc, 0, cs_sysctl_volume,
 +	    "I", "Amplifier volume in dB (-100 to 12)");
@@ -1638,15 +1673,16 @@ index 000000000000..e1a131b68457
 +	sizeof(struct cs35l54_softc),
 +};
 +
-+DRIVER_MODULE(cs35l54, iicbus, cs35l54_driver, NULL, NULL);
-+MODULE_DEPEND(cs35l54, iicbus, IICBUS_MINVER, IICBUS_PREFVER, IICBUS_MAXVER);
-+MODULE_DEPEND(cs35l54, gpiobus, 1, 1, 1);
-+MODULE_DEPEND(cs35l54, firmware, 1, 1, 1);
-+MODULE_DEPEND(cs35l54, efirt, 1, 1, 1);
-+MODULE_VERSION(cs35l54, 1);
++DRIVER_MODULE(snd_cs35l54, iicbus, cs35l54_driver, NULL, NULL);
++MODULE_DEPEND(snd_cs35l54, iicbus, IICBUS_MINVER, IICBUS_PREFVER,
++    IICBUS_MAXVER);
++MODULE_DEPEND(snd_cs35l54, gpiobus, 1, 1, 1);
++MODULE_DEPEND(snd_cs35l54, firmware, 1, 1, 1);
++MODULE_DEPEND(snd_cs35l54, efirt, 1, 1, 1);
++MODULE_VERSION(snd_cs35l54, 1);
 +IICBUS_ACPI_PNP_INFO(cs35l54_ids);
 diff --git a/sys/modules/sound/driver/Makefile b/sys/modules/sound/driver/Makefile
-index 02703d4b591a..8151bc6f2ce3 100644
+index 1440dc5bd9e2..97791bae4c42 100644
 --- a/sys/modules/sound/driver/Makefile
 +++ b/sys/modules/sound/driver/Makefile
 @@ -18,6 +18,10 @@ _maestro3=	maestro3
@@ -1662,18 +1698,19 @@ index 02703d4b591a..8151bc6f2ce3 100644
  .endif
 diff --git a/sys/modules/sound/driver/cs35l54/Makefile b/sys/modules/sound/driver/cs35l54/Makefile
 new file mode 100644
-index 000000000000..032f20f6d12e
+index 000000000000..590b9e09c8f6
 --- /dev/null
 +++ b/sys/modules/sound/driver/cs35l54/Makefile
-@@ -0,0 +1,8 @@
-+.PATH: ${SRCTOP}/sys/dev/sound/pci/hda
+@@ -0,0 +1,9 @@
++.PATH: ${SRCTOP}/sys/dev/sound/i2c
 +
 +KMOD=	snd_cs35l54
 +SRCS=	cs35l54.c
-+SRCS+=	acpi_if.h bus_if.h device_if.h gpio_if.h gpiobus_if.h iicbus_if.h
++SRCS+=	acpi_if.h bus_if.h device_if.h gpio_if.h gpiobus_if.h hdac_if.h \
++	iicbus_if.h
 +SRCS+=	opt_acpi.h opt_platform.h
 +
 +.include <bsd.kmod.mk>
 -- 
-2.56.0
+2.56.1
 
