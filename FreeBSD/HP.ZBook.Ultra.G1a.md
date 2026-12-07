@@ -325,7 +325,7 @@ Linux binds `amd-isp4` to the RGB camera; nothing binds the IR camera.
 The ISP firmware is already loaded on FreeBSD: `amdgpu_isp_4_1_1_bin.ko` comes with amdgpu, but nothing uses it.
 Impact: no webcam with stock FreeBSD. The `amdisp` driver (drm-kmod branch `olivier-amdisp`, see below) gives a working `/dev/video0`:
 NV12 and YUYV, 640x360 to 2888x1808, 30 fps, works in VLC; it needs the August 2025 ISP firmware, as the packaged one
-(February 2025) never finds the sensor. A USB webcam works with the native `uvideo(4)` driver (or `webcamd`).
+(February 2025) never finds the sensor (fix: [drm-kmod-firmware #45](https://github.com/freebsd/drm-kmod-firmware/pull/45)). A USB webcam works with the native `uvideo(4)` driver (or `webcamd`).
 It also works in Chromium (2026-11-17, kernel `zbook-n291269-0d71515aee38` of the `zbook` branch, with the
 `amdgpu.ko` and `amdisp.ko` modules built for the previous `zbook` kernel).
 FreeBSD 16 has a kernel V4L2 capture framework, `video(4)` (9c9428825f4c, 2026-08): it provides
@@ -525,7 +525,7 @@ prints their current state.
 | AMD IOMMU (amdiommu) | [`olivier-amdiommu`](https://github.com/ocochard/freebsd-src/compare/main...olivier-amdiommu) (in `zbook`) | 2 | `hw.amdiommu.enable=1` alone: stock loops attaching USB, patched boots but amdgpu's SMU hangs on `PowerDownVpe` in about half the boots with `boot_verbose` (workaround `hw.amdgpu.ip_block_mask=0xfffff7ff`); with `hw.iommu.dma=1`: works, NVMe reads 2x faster than stock (433 vs 200 MB/s at 128 KB, no IOMMU 890) | landed: 014091f5aba6, 5172cc8d5571 ([#113](https://ron-dev.freebsd.org/FreeBSD/src/pulls/113)) | [bug 1](docs/bugreport_amdiommu_ir_only_loop.md), [bug 2](docs/bugreport_amdiommu_map_invalidation.md) |
 | GPU (amdgpu) | official `graphics/drm-latest-kmod` package | 0 | works with FreeBSD main of November 2026, no patch (tested 2026-11-24) | not needed ([drm-kmod #487](https://github.com/freebsd/drm-kmod/issues/487)) | [GPU features](#gpu-features) |
 | Built-in microphones (ACP PDM) | [`olivier-acp`](https://github.com/ocochard/freebsd-src/compare/main...olivier-acp) (in `zbook`) | 1 | `snd_acp`: records stereo 32-bit 48 kHz from the two digital microphones, tested | [#124](https://ron-dev.freebsd.org/FreeBSD/src/pulls/124) | [docs/snd_acp_dmic.md](docs/snd_acp_dmic.md) |
-| Built-in camera (AMD ISP 4.1) | drm-kmod [`olivier-amdisp`](https://github.com/ocochard/drm-kmod/compare/drm_v6.12.85_3...olivier-amdisp) | 18, on the port's Strix Halo patches | `/dev/video0` through `video(4)`, interrupt-driven, works in VLC (NV12 and YUYV, 640x360 to 2888x1808, 30 fps); needs the 2025/08 ISP firmware | drm-kmod, not sent | [docs/amd_isp_camera.md](docs/amd_isp_camera.md) |
+| Built-in camera (AMD ISP 4.1) | drm-kmod [`olivier-amdisp`](https://github.com/ocochard/drm-kmod/compare/drm_v6.12.85_3...olivier-amdisp) | 18, on the port's Strix Halo patches | `/dev/video0` through `video(4)`, interrupt-driven, works in VLC (NV12 and YUYV, 640x360 to 2888x1808, 30 fps); needs the 2025/08 ISP firmware | drm-kmod, not sent; ISP firmware: [drm-kmod-firmware #45](https://github.com/freebsd/drm-kmod-firmware/pull/45), open | [docs/amd_isp_camera.md](docs/amd_isp_camera.md) |
 
 ### Applying the work, in order
 
@@ -588,7 +588,7 @@ document gives the deeper tests of its own branch. Steps 16 to 18 are outside th
 | 15 | build and install the kernel and modules (`buildkernel`, `installkernel`) | | 1-14 | | |
 | 16 | the official `graphics/drm-latest-kmod` package (`pkg install drm-latest-kmod`) | | 15 | | [GPU features](#gpu-features) |
 | 17 | drm-kmod [`olivier-amdisp`](https://github.com/ocochard/drm-kmod/compare/drm_v6.12.85_3...olivier-amdisp): tag `drm_v6.12.85_3`, a first commit with DCN FPU brackets that current main no longer needs, then the camera | 1 + 18 | kernel source of step 15; replaces the packaged `amdgpu.ko` (plus the camera glue) | build `amd/amdgpu` and `amd/amdisp` with `SYSDIR=<src>/sys`, install both in `/boot/modules` (keep the packaged `amdgpu.ko`); `amdgpu amdisp` in `kld_list` | [docs/amd_isp_camera.md](docs/amd_isp_camera.md) |
-| 18 | ISP firmware of August 2025: drm-kmod-firmware [`sync-linux-firmware-20260519`](https://github.com/ocochard/drm-kmod-firmware/commit/41e5783) for graphics/gpu-firmware-amd-kmod, or linux-firmware's `amdgpu/isp_4_1_1.bin` (md5 `c872d1ba`) copied to `/boot/firmware/amdgpu/` with `/boot/modules/amdgpu_isp_4_1_1_bin.ko` moved aside | | 17 | without it the ISP boots but finds no sensor | [docs/drm_kmod_firmware_isp_report.md](docs/drm_kmod_firmware_isp_report.md) |
+| 18 | ISP firmware of August 2025: drm-kmod-firmware [`amdgpu-linux-firmware-20260519`](https://github.com/ocochard/drm-kmod-firmware/commit/3be8975) ([#45](https://github.com/freebsd/drm-kmod-firmware/pull/45)) for graphics/gpu-firmware-amd-kmod, or linux-firmware's `amdgpu/isp_4_1_1.bin` (md5 `c872d1ba`) copied to `/boot/firmware/amdgpu/` with `/boot/modules/amdgpu_isp_4_1_1_bin.ko` moved aside | | 17 | without it the ISP boots but finds no sensor | [docs/drm_kmod_firmware_isp_report.md](docs/drm_kmod_firmware_isp_report.md) |
 
 The NPU work is not in `zbook`. Its kernel changes are all in the fork branch
 [`olivier-npu`](https://github.com/ocochard/freebsd-src/compare/main...olivier-npu) (main plus the NPU branches above), booted with `hw.amdiommu.enable=1`
@@ -604,7 +604,7 @@ Done, waiting to be sent or reviewed:
   TX 82 to 88% of Linux, RX 68 to 74%, survives suspend-to-idle; next step is sending it to the LinuxKPI maintainer
   ([docs/mt7925_wifi.md](docs/mt7925_wifi.md)). Upstream: follow PR 273623 (mt76 meta-bug).
 - Speaker amplifiers (CS35L54): branch [`olivier-cs35l54`](https://github.com/ocochard/freebsd-src/compare/main...olivier-cs35l54), see the speaker section.
-- Camera (ISP 4.1): drm-kmod branch `olivier-amdisp`, 30 fps; needs the newer ISP firmware in the firmware port
+- Camera (ISP 4.1): drm-kmod branch `olivier-amdisp`, 30 fps; needs the newer ISP firmware, sent as drm-kmod-firmware [#45](https://github.com/freebsd/drm-kmod-firmware/pull/45)
   ([docs/drm_kmod_firmware_isp_report.md](docs/drm_kmod_firmware_isp_report.md)).
 - IOMMU fixes: three commits, see the IOMMU section.
 - Built-in microphones (ACP): branch `olivier-acp`, driver `snd_acp`, see the Audio Coprocessor section.

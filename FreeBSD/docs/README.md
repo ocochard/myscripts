@@ -54,7 +54,7 @@ document that explains them.
 - [amdxdna_npu.md](amdxdna_npu.md): port of the AMD XDNA 2 NPU driver (Strix Halo) to run FastFlowLM. Test programs: [amdxdna_query.c](amdxdna_query.c), [amdxdna_hwctx.c](amdxdna_hwctx.c)
 - [mt7925_wifi.md](mt7925_wifi.md): MediaTek MT7925 Wi-Fi (HP ZBook Ultra G1a), status and test log. Patch series: [mt7925/](mt7925/) and [mt7925_wifi_series.patch](mt7925_wifi_series.patch), firmware port: [mt7925_wifi_firmware_port.patch](mt7925_wifi_firmware_port.patch), experiment: [mt7925_aql_experiment.patch](mt7925_aql_experiment.patch)
 - [amdsmu_strix_halo.md](amdsmu_strix_halo.md): amdsmu(4) and suspend-to-idle on Strix Halo. Patch series and Linux reference logs: [amdsmu/](amdsmu/), draft mail to the amdsmu author: [amdsmu_strix_halo_obiwac.md](amdsmu_strix_halo_obiwac.md)
-- [amd_isp_camera.md](amd_isp_camera.md): how the ZBook built-in camera (AMD ISP 4.1) works, and what FreeBSD needs. Linux captures and tools: [amd_isp/](amd_isp/), draft drm-kmod-firmware issue: [drm_kmod_firmware_isp_report.md](drm_kmod_firmware_isp_report.md)
+- [amd_isp_camera.md](amd_isp_camera.md): how the ZBook built-in camera (AMD ISP 4.1) works, and what FreeBSD needs. Linux captures and tools: [amd_isp/](amd_isp/), stale ISP firmware, drm-kmod-firmware PR #45: [drm_kmod_firmware_isp_report.md](drm_kmod_firmware_isp_report.md)
 
 ## Kernel concepts
 
