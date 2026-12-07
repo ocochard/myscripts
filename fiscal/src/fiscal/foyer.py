@@ -132,6 +132,31 @@ class Souscription(Strict):
     montant_taux_majore: Money = Decimal(0)  # e.g. FCPI paid from 28.9.2025 (25 %); rule param taux_majore
 
 
+class ReportTravauxForet(Strict):
+    annee: int  # income year the works were paid
+    montant: Money  # fraction not yet retained
+    sinistre: bool = False  # works after a forest disaster (CGI 1398): 8-year carry-forward
+
+
+class DefiForet(Strict):
+    """DEFI forêt (CGI 200 quindecies). Amounts net of public aid, which comes off before the caps."""
+
+    dispositif: Literal["defi_foret"] = "defi_foret"
+    acquisition: Money = Decimal(0)  # 7UN: woodland, land to plant, groupement forestier parts
+    parts_sef: Money = Decimal(0)  # 7UN: société d'épargne forestière parts, at price (60 % retained)
+    assurance: Money = Decimal(0)  # 7UL: storm/fire insurance premiums
+    hectares_assures: Decimal = Decimal(0)  # caps 7UL per insured hectare
+    travaux: Money = Decimal(0)  # 7UP
+    travaux_sinistre: Money = Decimal(0)  # 7UT
+    reports: list[ReportTravauxForet] = Field(default_factory=list)  # 7VQ..7VT, 7TE..7TK
+
+    @model_validator(mode="after")
+    def _hectares(self) -> DefiForet:
+        if self.assurance and self.hectares_assures <= 0:
+            raise ValueError("defi_foret: assurance needs hectares_assures (per-hectare cap)")
+        return self
+
+
 class ReductionDirecte(Strict):
     """Dispositifs whose yearly réduction is computed by the operator (Pinel, Girardin...)."""
 
@@ -140,7 +165,7 @@ class ReductionDirecte(Strict):
 
 
 Avantage = Annotated[
-    Dons | EmploiDomicile | GardeEnfant | Scolarite | Souscription | ReductionDirecte,
+    Dons | EmploiDomicile | GardeEnfant | Scolarite | Souscription | DefiForet | ReductionDirecte,
     Field(discriminator="dispositif"),
 ]
 

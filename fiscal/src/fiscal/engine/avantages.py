@@ -6,8 +6,8 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from ..foyer import (
-    Dons, EmploiDomicile, FoyerFiscal, GardeEnfant, ReductionDirecte, Scolarite,
-    ReportDon, Souscription,
+    DefiForet, Dons, EmploiDomicile, FoyerFiscal, GardeEnfant, ReductionDirecte, Scolarite,
+    ReportDon, ReportTravauxForet, Souscription,
 )
 from ..money import ZERO, clamp0, euro_round
 from ..rules import Bucket, Dispositif, RuleSet
@@ -72,9 +72,56 @@ def _emploi_domicile(a: EmploiDomicile, d: Dispositif) -> Decimal:
     return min(a.depenses, plafond) * d.taux
 
 
-def theoriques(f: FoyerFiscal, rni: Decimal, rng: Decimal, r: RuleSet, t: Trace) -> tuple[list[AvantageCalcule], list[ReportDon]]:
+def _defi_foret(a: DefiForet, couple: bool, annee: int, d: Dispositif, t: Trace) -> tuple[Decimal, list[ReportTravauxForet], dict]:
+    p = lambda n: _param(d, "defi_foret", n)  # noqa: E731
+    assert d.taux is not None and d.plafond is not None
+    # Acquisitions and insurance share one yearly cap; the 76 % insurance tranche is assumed
+    # retained first, as for a shared cap with two rates in Souscription.
+    plafond = d.plafond_couple if couple and d.plafond_couple else d.plafond
+    assurance = min(a.assurance, a.hectares_assures * p("assurance_par_hectare"), plafond)
+    acquisition = min(a.acquisition + a.parts_sef * p("quote_part_sef"), plafond - assurance)
+    if a.acquisition + a.parts_sef * p("quote_part_sef") > acquisition:
+        t.warn("defi_foret: acquisitions above the yearly cap are lost (no carry-forward)")
+
+    # Works: one yearly cap over prior excess (oldest first) then this year's payments
+    # (BROCH p.286). Excess is kept 4 years after payment, 8 after a disaster.
+    plafond_t = p("plafond_travaux_couple") if couple else p("plafond_travaux")
+    def window(s: bool) -> Decimal:
+        return p("report_ans_sinistre") if s else p("report_ans")
+    pool: list[ReportTravauxForet] = []
+    for rp in sorted(a.reports, key=lambda x: x.annee):
+        if rp.annee < p("report_annee_min"):
+            raise UnsupportedCase(f"defi_foret: works carried from {rp.annee} fall under the pre-2023 "
+                                  "rates, not modelled")
+        if annee - rp.annee > window(rp.sinistre):
+            t.warn(f"defi_foret: works carry-forward from {rp.annee} expired")
+            continue
+        pool.append(rp)
+    # This year's ordinary works before disaster works: the latter keep their excess longer.
+    pool += [ReportTravauxForet(annee=annee, montant=a.travaux),
+             ReportTravauxForet(annee=annee, montant=a.travaux_sinistre, sinistre=True)]
+    remaining = plafond_t
+    travaux = ZERO
+    reports_out: list[ReportTravauxForet] = []
+    for rp in pool:
+        used = min(rp.montant, remaining)
+        travaux += used
+        remaining -= used
+        left = rp.montant - used
+        if left and annee + 1 - rp.annee <= window(rp.sinistre):
+            reports_out.append(ReportTravauxForet(annee=rp.annee, montant=left, sinistre=rp.sinistre))
+        elif left:
+            t.warn(f"defi_foret: {left} of works paid in {rp.annee} expires unused")
+    montant = assurance * p("taux_assurance") + (acquisition + travaux) * d.taux
+    return montant, reports_out, {"base_assurance": assurance, "base_acquisition": acquisition,
+                                  "base_travaux": travaux}
+
+
+def theoriques(f: FoyerFiscal, rni: Decimal, rng: Decimal, r: RuleSet,
+               t: Trace) -> tuple[list[AvantageCalcule], list[ReportDon], list[ReportTravauxForet]]:
     out: list[AvantageCalcule] = []
     reports: list[ReportDon] = []
+    reports_foret: list[ReportTravauxForet] = []
     for a in f.avantages:
         key = a.dispositif
         if key not in r.dispositifs:
@@ -111,12 +158,14 @@ def theoriques(f: FoyerFiscal, rni: Decimal, rng: Decimal, r: RuleSet, t: Trace)
                 base = min(a.montant, plafond - majore)
                 montant += base * d.taux
                 notes["base"] = base
+            case DefiForet():
+                montant, reports_foret, notes = _defi_foret(a, f.couple, f.annee_revenus, d, t)
             case ReductionDirecte():
                 montant = a.reduction
             case _:
                 raise UnsupportedCase(f"dispositif {key!r} not handled")
         out.append(AvantageCalcule(key, d, euro_round(montant), notes))
-    return out, reports
+    return out, reports, reports_foret
 
 
 @dataclass(frozen=True)

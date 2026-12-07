@@ -82,6 +82,30 @@ def test_dons_cap_and_carry():
     assert [(d.annee, d.montant) for d in r.reports.dons] == [(2099, 2500)]
 
 
+
+def test_defi_foret_caps_and_carry():
+    f = single(100000, avantages=[{
+        "dispositif": "defi_foret", "acquisition": 5000, "parts_sef": 2000, "assurance": 300,
+        "hectares_assures": 12, "travaux": 4000, "travaux_sinistre": 1000,
+        "reports": [{"annee": 2094, "montant": 1000}, {"annee": 2096, "montant": 3000},
+                    {"annee": 2095, "montant": 500, "sinistre": True}]}])
+    r = compute(f, RULES)
+    # insurance min(300, 12*15) = 180 at 76 % ; acquisitions 5000 + 60 % * 2000 capped at 6000 - 180
+    # works: 2094 expired; 500 (2095 disaster) + 3000 (2096) + 2500 of 2099 = 6000 cap
+    assert r.credits == 3092  # 180*0.76 + (5820 + 6000)*0.25 = 3091.8
+    assert [(d.annee, d.montant, d.sinistre) for d in r.reports.travaux_foret] == [
+        (2099, 1500, False), (2099, 1000, True)]
+    assert any("2094 expired" in w for w in r.warnings)
+
+
+def test_defi_foret_guards():
+    with pytest.raises(UnsupportedCase):
+        compute(single(50000, avantages=[{"dispositif": "defi_foret",
+                                          "reports": [{"annee": 2089, "montant": 100}]}]), RULES)
+    with pytest.raises(ValueError):
+        single(50000, avantages=[{"dispositif": "defi_foret", "assurance": 100}])
+
+
 def test_pfu_vs_bareme():
     pfu = compute(single(40000, capitaux={"dividendes": 10000}), RULES)
     bar = compute(single(40000, capitaux={"dividendes": 10000, "option_bareme": True}), RULES)

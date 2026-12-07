@@ -46,6 +46,11 @@ dispositifs:
     {nature: reduction, bucket: hors_plafond, ordre: 10, case: 7UF, source: test, status: verified,
      params: {taux_75: 0.75, taux_66: 0.66, plafond_75: 1000, plafond_75_majore: 2000, plafond_pct_rni: 0.20}}
   scolarite: {nature: reduction, bucket: hors_plafond, ordre: 5, case: 7EC, source: test, status: verified, params: {college: 61, lycee: 153, superieur: 183}}
+  defi_foret:
+    {nature: credit, bucket: global, ordre: 0, case: 7UN, source: test, status: verified, taux: 0.25,
+     plafond: 6000, plafond_couple: 12000,
+     params: {taux_assurance: 0.76, assurance_par_hectare: 15, quote_part_sef: 0.60, plafond_travaux: 6000,
+              plafond_travaux_couple: 12000, report_ans: 4, report_ans_sinistre: 8, report_annee_min: 2090}}
   emploi_domicile:
     {nature: credit, bucket: global, ordre: 0, case: 7DB, source: test, status: verified, taux: 0.50,
      params: {plafond_base: 12000, majoration: 1500, plafond_max: 15000, plafond_premiere_annee: 15000,

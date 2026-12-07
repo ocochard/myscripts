@@ -165,6 +165,18 @@ dispositifs:
     status: unverified
     taux: 0.50
     plafond: 3500
+  defi_foret:
+    nature: credit
+    bucket: global
+    ordre: 0
+    case: "7UN/7UL/7UP/7UT, reports 7VQ..7VT/7TE..7TK"
+    source: "CGI 200 quindecies (operations to 31.12.2027); BROCH p.284-286; BOI-IR-RICI-60-20-20 (12/06/2024); in the 10 000 cap: BOI-IR-LIQ-20-20-10-10 §75"
+    status: unverified
+    taux: 0.25
+    plafond: 6250  # acquisitions + insurance
+    plafond_couple: 12500
+    params: {taux_assurance: 0.76, assurance_par_hectare: 15, quote_part_sef: 0.60, plafond_travaux: 6250,
+             plafond_travaux_couple: 12500, report_ans: 4, report_ans_sinistre: 8, report_annee_min: 2023}
   pme_ir:
     nature: reduction
     bucket: global

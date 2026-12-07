@@ -47,7 +47,8 @@ def compute(foyer: Path, as_json: Annotated[bool, typer.Option("--json")] = Fals
         typer.echo(f"{k:22} {_fmt(getattr(r, k))}")
     rep = r.reports
     typer.echo(f"{'reports N+1':22} deficit_foncier={rep.deficit_foncier} deficit_global={rep.deficit_global} "
-               f"csg_deductible={rep.csg_deductible} dons={[(d.annee, str(d.montant)) for d in rep.dons]}")
+               f"csg_deductible={rep.csg_deductible} dons={[(d.annee, str(d.montant)) for d in rep.dons]} "
+               f"travaux_foret={[(d.annee, str(d.montant), d.sinistre) for d in rep.travaux_foret]}")
     for w in r.warnings:
         typer.echo(f"warning: {w}", err=True)
 

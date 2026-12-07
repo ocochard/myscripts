@@ -90,4 +90,5 @@ all `unverified`) until LF 2027 is enacted.
 Feeding verified extracts into a foyer file (manual for now); OCR for scans; système du quotient (exceptional income); CDHR; CEHR lissage; case P/W
 and veuf réductions complémentaires; dependants' own income; PER plafond
 computation (taken from the avis); income-tax-exempt items of the RFR; foreign
-income; carry-forwards other than dons, déficit foncier and déficit global.
+income; carry-forwards other than dons, DEFI forêt works, déficit foncier and
+déficit global; DEFI forêt as an optimizer lever.

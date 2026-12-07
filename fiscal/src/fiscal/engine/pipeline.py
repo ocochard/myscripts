@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from pydantic import BaseModel
 
-from ..foyer import Declarant, FoyerFiscal, ReportDon
+from ..foyer import Declarant, FoyerFiscal, ReportDon, ReportTravauxForet
 from ..money import ZERO, clamp0, euro_round
 from ..rules import RuleSet
 from . import avantages
@@ -22,6 +22,7 @@ class Reports(BaseModel):
     deficit_foncier: Decimal = ZERO  # => 4BD
     deficit_global: Decimal = ZERO  # => 6FA..6FL
     dons: list[ReportDon] = []  # => 7XS..
+    travaux_foret: list[ReportTravauxForet] = []  # => 7VQ..7VT, 7TE..7TK
     csg_deductible: Decimal = ZERO  # => 6DE of N+1
 
 
@@ -131,7 +132,7 @@ def compute(f: FoyerFiscal, r: RuleSet) -> Resultat:
     # 7. Réductions, limited to the barème tax after décote; 8. then proportional taxes are added
     # (fiche de calcul 2042, brochure IR 2026 p.381: "total ... limité au montant C", then "E + n").
     pfu = euro_round(cat.pfu_base * r.capitaux.pfu_taux_ir)
-    avs, reports_dons = avantages.theoriques(f, rni, rng, r, t)
+    avs, reports_dons, reports_foret = avantages.theoriques(f, rni, rng, r, t)
     imp = avantages.imputer(ds.apres_decote, avs, r, t)
     apres_reductions = imp.impot_apres_reductions + pfu
     t.add("impot_proportionnel", ["CGI 200 A-1-A-1°"], base=cat.pfu_base, taux=r.capitaux.pfu_taux_ir, impot=pfu)
@@ -207,6 +208,6 @@ def compute(f: FoyerFiscal, r: RuleSet) -> Resultat:
         impot_proportionnel=pfu, credits=credits, reprise_niches=imp.reprise_niches, rfr=rfr,
         cehr=cehr, impot_net=impot_net, prelevements_sociaux=ps, solde_ir=solde,
         reports=Reports(deficit_foncier=cat.deficit_foncier_reporte, deficit_global=deficit_global,
-                        dons=reports_dons, csg_deductible=euro_round(csg_ded)),
+                        dons=reports_dons, travaux_foret=reports_foret, csg_deductible=euro_round(csg_ded)),
         steps=t.steps, warnings=t.warnings, regles_non_verifiees=rb,
     )
