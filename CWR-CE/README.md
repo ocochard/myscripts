@@ -14,11 +14,11 @@ Read in this order, then open the one scope doc for the thread you're resuming:
 2. This README (orientation: checkouts, branches, build override).
 3. The **`PERF-*.md`** scope doc for the active work (see *Performance work* below).
 
-**Build config is currently in dev state:** the port
-(`~/freebsd-ports/games/CWR-CE/Makefile`) points at `GH_ACCOUNT=ocochard`,
-`GH_TAGNAME=gpu-skinning` (fork branch), not the stock upstream tag — revert
-to stock when the feature work lands. This host is **ser6** (present/vsync-bound;
-FPS-neutral); FPS wins are validated on **t420** (CPU-bound) when it's online.
+**Port state (2026-12-01):** `~/freebsd-official/ports/games/CWR-CE` is at
+**3.05** (upstream `0667ada`) plus the fork branch `freebsd-fixes-bundle-0667ada`,
+uncommitted. See *Local checkouts and branches*. GPU-skinning work lives on the
+fork branch `gpu-skinning`, not in the port. **ser6** is present/vsync-bound
+(FPS-neutral); FPS wins are validated on **t420** (CPU-bound) when it's online.
 
 ## Performance work (scope + findings docs)
 
@@ -83,22 +83,54 @@ FPS-neutral); FPS wins are validated on **t420** (CPU-bound) when it's online.
 
 - Engine tree: `/home/olivier/CWR-CE/` (fork = `ocochard/CWR-CE`, upstream =
   `ofpisnotdead-com/CWR-CE`).
-- Two feature branches maintained on `ocochard/CWR-CE`:
-  - `freebsd` — POSIX portability. One squashed commit
-    (`b6c9690` at time of writing). Basis for **PR #51** to upstream.
-  - `GOG-pr` — GOG retail-data compatibility. Stacked on `freebsd`.
-    One squashed commit (`85dd554` at time of writing).
-- Port: `~/freebsd-official/ports/games/CWR-CE/`. Fetches upstream
-  `ofpisnotdead-com` tarball at a pinned commit + two GitHub `compare/`
-  patches (one per branch), so the port carries no local `patch-*` files.
+- Port: `~/freebsd-official/ports/games/CWR-CE/`. `DISTVERSION` follows upstream
+  `engine/Poseidon/Foundation/Platform/VersionNo.h` (`APP_VERSION_TEXT`); upstream
+  has no tags, so `GH_TAGNAME` pins an upstream commit.
+- **Every source change is a commit on one fork branch per upstream snapshot**,
+  named `freebsd-fixes-bundle-<upstream-short-sha>` (now
+  `freebsd-fixes-bundle-0667ada`, 16 commits, tip `eba00f0`). The port fetches each
+  commit as `PATCH_SITES=https://github.com/ocochard/CWR-CE/commit/` +
+  `<sha>.patch?full_index=1:-p1`. `files/` holds no `patch-*`, only the launcher,
+  data installer and pkg-message.
+- The bundle carries: POSIX portability (`b6c9690`, PR #51), the 3 GOG fixes,
+  KilledBy (#81), VehicleSupply (#82), ScenePreloader remount (#86), the 4
+  remaining center-radio sites (rest of #79), the perf PRs #105 #106 #110 #112,
+  and fuz@'s armv7 fixes (AssetCache 64-bit hash, `__arm__` sse2neon gates).
+- Older branches `freebsd`, `GOG-pr`, `freebsd-fixes-bundle` are history: shared
+  SHAs are referenced elsewhere, never rewrite them.
 
-Rebuild command:
+Rolling to a new upstream snapshot:
 ```
-sudo rm -f /usr/local/poudriere/data/packages/builder-official/.latest/All/CWR-CE-3.01.pkg
+cd ~/CWR-CE && git fetch upstream
+git worktree add -b freebsd-fixes-bundle-<short> /tmp/cwr-roll upstream/main
+cd /tmp/cwr-roll && git cherry-pick -x <commits of the previous bundle>
+# drop commits upstream superseded; push; then in the port:
+git log --reverse --format=%H upstream/main..HEAD   # -> PATCHFILES lines
+make makesum && sed -i '' 's/\\?full_index/?full_index/' distinfo
+```
+The `sed` is needed on 16-CURRENT: its `sha256(1)` writes `\?` into the file
+name and `make checksum` then finds no checksum. Do not use `compare/A..B.patch`:
+GitHub ignores `full_index` there and the abbreviated `index` hashes grow with
+the repo, so the checksum drifts.
+
+Port build knobs needed since 3.05: `CMAKE_OFF+=CMAKE_COMPILE_WARNING_AS_ERROR`
+(upstream builds with `-Werror`), `LDFLAGS+=-Wl,--as-needed` (imgui links its
+GLFW/GLUT backends `PUBLIC`), and a `post-patch` dropping `tests/unit/apps/Studio`
+(needs the imgui Test Engine, off in `x11-toolkits/imgui`).
+
+Build and test:
+```
+sudo poudriere testport -j builder -p official games/CWR-CE
+sudo rm -f /usr/local/poudriere/data/packages/builder-official/.latest/All/CWR-CE-*.pkg
 sudo poudriere bulk -j builder -p official games/CWR-CE
+scp /usr/local/poudriere/data/packages/builder-official/.latest/All/CWR-CE-3.05.pkg \
+    ~/myscripts/FreeBSD/ports-tests/CWR-CE_test.sh ser6:CWR-CE-test/
+ssh ser6 'cd ~/CWR-CE-test && sh ./CWR-CE_test.sh ~/CWR-CE-test/CWR-CE-3.05.pkg'
 ```
-Test target for briefing/mission bug lives on `ser6fbsd`; ship the
-`.pkg` via `scp` + `sudo pkg add -f`.
+`CWR-CE` is in poudriere's `ALLOW_MAKE_JOBS_PACKAGES`, so it builds at -j64 (about
+1 min with ccache, 26 min single-threaded). The regression test runs on ser6's
+live X session: versions, launchers, a headless server simulation, `--benchmark`
+with sound and an auto-screenshot.
 
 ## Engine invariants worth knowing
 
@@ -281,15 +313,19 @@ retail-only, but both only come from the demo.
 
 ## Upstream / PR state
 
+State as of 2026-12-01. Open: #51, #79, #81, #82, #86, #105, #106, #110, #112.
+Closed as superseded by upstream: #85 (c839b00), #88 (a04ee77,
+`ResolveModRootAlias`), #111 (c839b00, `PoseidonAssert`). #79 stays open: upstream
+d3f9303 fixed 2 of its 6 sites; the bundle has the other 4.
+
 - **PR #51** (`ocochard/freebsd` → upstream `main`) — POSIX portability.
   CI gated at `action_required` (first-time-contributor policy); needs a
   maintainer to release the hold before Linux/Windows/SteamRT4/Lint
   workflows run.
 - **GOG-pr** — not yet submitted as a PR. Depends on freebsd landing
   first (branches are stacked).
-- Once PR 51 merges, the port `PATCH_SITES` compare-patch URLs need to
-  update: the freebsd patch collapses to nothing (already in upstream)
-  and only the GOG patch remains as an out-of-tree carry.
+- When a PR merges, drop its commit from the next bundle branch and from
+  `PATCHFILES`.
 
 ### Engine-fix branches (off `main`, drafts in `PR-*.md`)
 
@@ -302,12 +338,13 @@ PR #51 unblocks the CI gate.
   attribution.
 - `vehicle-supply-assert-fix` — vehicle-supply invariant.
 - `landscape-crater-null-shape-fix` — guard null preloaded `CraterShell`
-  (`ScenePreloader --no-strict` contract).
+  (`ScenePreloader --no-strict` contract). Closed: upstream c839b00.
 - `scene-preloader-remount-fix` — reset `ScenePreloader::_initialized`
   on `UnloadGameData` so mod re-mount repopulates `_preloaded[]` (root
   cause of the null-shape symptom above).
 - `autoopen-loose-mod-file-fallback` — `QIFStreamB::AutoOpen` retries
   loose-file open against mounted mod dirs (POSIX vehicle-audio bug).
+  Closed: upstream a04ee77.
 
 ## Upstream code style (`.clang-format`)
 
@@ -338,10 +375,7 @@ still trigger the lint failure.
 
 ## Ongoing hazards
 
-- Force-pushing `ocochard/freebsd` re-runs PR 51 CI from scratch each
-  time — but also invalidates the compare-patch URLs the port uses,
-  because the SHA in the URL changes. When you amend, update the port
-  `PATCHFILES` + `distinfo` + delete the stale distfile in the same pass.
-- Don't ship the port with a GOG-pr compare-patch commit that doesn't
-  cleanly apply on top of the freebsd compare-patch — poudriere fails
-  loudly, but only after fetching both.
+- Never rewrite a pushed bundle branch: the port references its commit
+  SHAs. Append commits (fast-forward push) or start a new bundle branch.
+- Force-pushing `ocochard/freebsd` re-runs PR 51 CI from scratch each time.
+  The port does not use that branch any more, so it no longer breaks fetching.

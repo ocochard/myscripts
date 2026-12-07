@@ -14,8 +14,11 @@
 MP="${1:-/efs}"
 prev=""
 while true; do
-	loops=$(sudo grep -c "Badsession looping" /tmp/nfsdbg.log 2>/dev/null || echo 0)
-	recov=$(sudo grep -c "Initiate recovery" /tmp/nfsdbg.log 2>/dev/null || echo 0)
+	# grep -c already prints 0 when nothing matches; default only covers a missing log
+	loops=$(sudo grep -c "Badsession looping" /tmp/nfsdbg.log 2>/dev/null)
+	loops=${loops:-0}
+	recov=$(sudo grep -c "Initiate recovery" /tmp/nfsdbg.log 2>/dev/null)
+	recov=${recov:-0}
 	# bounded read so this poller itself never wedges permanently
 	rd=$(timeout 6 sudo ls "$MP" >/dev/null 2>&1 && echo Y || echo N)
 	cnt=$(nfsstat -c -E 2>/dev/null | grep -A1 ExchangeId | tail -1 | awk '{print $1"/"$2}')

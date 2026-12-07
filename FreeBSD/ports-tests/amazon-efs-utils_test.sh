@@ -213,6 +213,10 @@ PROXY_PID_LATER=$(pgrep -f '[e]fs-proxy' | tr '\n' ' ')
 	|| fail "watchdog restarted efs-proxy (pid ${PROXY_PID}-> ${PROXY_PID_LATER})"
 info "efs-proxy pid stable across 15 watchdog polls"
 
+# Port of this mount's proxy, for the peer-owner probe after umount.
+TLS_PORT=$(ls -1 "${STATE_DIR}" | sed -n 's/^fs-.*\.\([0-9][0-9]*\)$/\1/p' | head -1)
+[ -n "${TLS_PORT}" ] || fail "no tls port in ${STATE_DIR} state file names"
+
 # ------------------------------------------------------ 5. WRITE then READ BACK
 TESTFILE="${MP}/.efs-regress-$$-$(hostname -s)"
 CONTENT="efs-utils ${VER} regression $(date -u +%Y-%m-%dT%H:%M:%SZ) pid=$$"
@@ -259,6 +263,19 @@ umount "${MP}" || fail "umount failed"
 MOUNTED=0
 mount | grep -q " on ${MP} " && fail "${MP} still mounted after umount"
 info "unmounted"
+
+# Since 3.4.0 efs-proxy admits only uid-0 sockets on its loopback port; on
+# FreeBSD the owner comes from net.inet.tcp.getcred. The mount proves the kernel
+# client is admitted. The check runs only on an idle proxy (a busy one drops any
+# extra connection unchecked), so probe in the window between umount and the
+# watchdog reap. A non-root client must be dropped at once; an admitted one
+# would hang on the partial RPC record until the timeout.
+sleep 3
+pgrep -f '[e]fs-proxy' >/dev/null || fail "efs-proxy gone before the peer-owner probe"
+rc=0
+printf x | timeout 10 su -m nobody -c "nc 127.0.0.1 ${TLS_PORT}" >/dev/null 2>&1 || rc=$?
+[ ${rc} -ne 124 ] || fail "efs-proxy admitted a non-root connection on port ${TLS_PORT}"
+info "non-root connection to idle proxy port ${TLS_PORT} rejected"
 
 # What the watchdog is *supposed* to do once nothing is mounted any more.
 #
