@@ -7,10 +7,10 @@ write a FreeBSD driver for it. This first part explains the hardware and
 records what the Linux driver does, measured on the laptop, so the FreeBSD
 driver can be written from this description instead of from the Linux code.
 
-Status (2026-11-16): the camera works on Linux; on FreeBSD a test driver
-(`amdisp.ko`) provides `/dev/video0` (NV12 and YUYV, ten sizes from
-640x360 to 2888x1808, 30 fps), usable with VLC, with the newer ISP
-firmware. Hardware context: [HP.ZBook.Ultra.G1a.md](../HP.ZBook.Ultra.G1a.md#cameras-isp-41--sensors).
+Status (2026-12-07): the camera works on Linux, and on FreeBSD 16 with the
+`amdisp.ko` driver (drm-kmod branch `pr/amdisp`): `/dev/video0`, NV12 and
+YUYV, ten sizes from 640x360 to 2888x1808, 30 fps, with the ISP firmware of
+2025-08 or later. Section 4 describes the driver. Hardware context: [HP.ZBook.Ultra.G1a.md](../HP.ZBook.Ultra.G1a.md#cameras-isp-41--sensors).
 Raw traces: [amd_isp/](amd_isp/).
 
 ## 1. Background
@@ -47,8 +47,9 @@ pictures. The operating system's driver only:
 4. stops it and powers it off.
 
 So there is no sensor driver in Linux for the OV05C: the firmware knows the
-sensor. The firmware file is `amdgpu/isp_4_1_1.bin`; on FreeBSD it is already
-packaged and loaded with amdgpu (`amdgpu_isp_4_1_1_bin.ko`).
+sensor. The firmware file is `amdgpu/isp_4_1_1.bin`; on FreeBSD it is
+packaged and loaded with amdgpu (`amdgpu_isp_4_1_1_bin.ko`), but the
+packaged build (2025-02) never reaches this sensor (section 4).
 
 ### Talking to the firmware: command and response rings
 
@@ -75,9 +76,9 @@ Management Unit, see [amdsmu_strix_halo.md](amdsmu_strix_halo.md)), switches
 it on and off by message: `PowerUpIspByTile` and `PowerDownIspByTile` with the
 mask `0x7ff` (all eleven ISP "tiles"), and sets its minimum clocks with
 `SetHardMinIspxclkByFreq` and `SetHardMinIspiclkByFreq` (argument `0x314`, 788, presumably MHz).
-amdgpu sends these messages; drm-kmod 6.12 on FreeBSD has the message
-numbers but not the code that sends them (added to Linux after 6.12, commit
-fba8d147472e).
+amdgpu sends these messages; drm-kmod on FreeBSD (master, Linux 6.14) has
+the message numbers but not the code that sends them (added to Linux later,
+commit fba8d147472e).
 
 ### How the pieces are found
 
@@ -376,8 +377,8 @@ statistics), not needed to deliver frames.
 |---|---|---|---|
 | `/dev/video0`, V4L2 ioctls, buffers | V4L2 core | `video(4)` | none: implement `video_if` methods |
 | find the ISP, registers, interrupts | amdgpu child devices | amdgpu (drm-kmod) has the IP block | expose registers, interrupts and buffer allocation to a camera driver |
-| ISP power and clocks | amdgpu SMU messages | message numbers only (drm 6.12) | send `PowerUpIspByTile`/`PowerDownIspByTile` and the two clock messages |
-| firmware | `isp_4_1_1.bin` | packaged, loaded | none |
+| ISP power and clocks | amdgpu SMU messages | message numbers only (drm-kmod) | send `PowerUpIspByTile`/`PowerDownIspByTile` and the two clock messages |
+| firmware | `isp_4_1_1.bin` | packaged, loaded, but a 2025-02 build | the 2025-08 build |
 | firmware boot, rings, commands | `amd_isp4_capture` (about 4000 lines) | nothing | the core of the work |
 | sensor | firmware | firmware | none |
 
@@ -392,585 +393,192 @@ Two rules shape the work:
   interface (registers, interrupts, GPU buffers, SMU messages) that a driver
   in base can use.
 
-## 4. FreeBSD driver design
+## 4. The FreeBSD driver
+
+The driver is two commits on drm-kmod master (Linux 6.14), branch
+`pr/amdisp` of github.com/ocochard/drm-kmod:
+
+1. `amdgpu: Export the ISP 4.1 block to a FreeBSD camera driver`: a
+   FreeBSD-only glue inside amdgpu, `amdgpu_isp_freebsd.c` and
+   `amdgpu_isp_freebsd.h` (BSD-2-Clause).
+2. `amdisp: Add a video(4) driver for the AMD ISP 4.1 camera`: the camera
+   driver, `amd/amdisp/amdisp.c`, a separate module `amdisp.ko`.
+
+It needs FreeBSD 16 (`video(4)`) and the ISP firmware of August 2025 or
+later (see "The ISP firmware version" below).
 
 ### What FreeBSD already has, and what is missing
 
-Checked in drm-kmod `drm_v6.12.85_3` (the amdgpu FreeBSD uses) and FreeBSD
-main:
+Checked in drm-kmod master and FreeBSD main:
 
 - amdgpu already runs the ISP's hardware init (`isp_v4_1_1.c`, MIT
-  licensed) and the ISP firmware module is loaded with amdgpu. amdgpu
-  requests the firmware and hands it to its security processor (PSP) as
-  `AMDGPU_UCODE_ID_ISP` (`amdgpu_isp.c`, present in drm 6.12 too), which
-  places it in memory at init; the camera driver never uploads it, it only
-  releases the ISP processor from reset (the boot handshake above).
-- But on FreeBSD that init does nothing visible: in Linux it creates the
+  licensed). It requests the firmware and hands it to its security
+  processor (PSP) as `AMDGPU_UCODE_ID_ISP` (`amdgpu_isp.c`), which places
+  it in memory at init. The camera driver never uploads the firmware; it
+  only releases the ISP processor from reset (the boot handshake above).
+- That init does nothing visible on FreeBSD. In Linux it creates the
   camera child devices with `mfd_add_hotplug_devices()`, and FreeBSD's
   LinuxKPI version of that function is an empty stub
-  (`sys/compat/linuxkpi/common/include/linux/mfd/core.h`: "TODO"). The
-  interrupt mapping it needs, `amdgpu_irq_create_mapping()`, returns 0 on
-  FreeBSD.
-- The facts the camera driver needs from amdgpu are in that MIT-licensed
-  file: the ISP window starts at the GPU register base, the MIPI PHY at
-  offset `0x66700` (size `0xd30`), the ISP's I2C controller at `0x66400`, a
-  sensor GPIO register at `0x6613c`, and the ISP raises its interrupts on
-  amdgpu's interrupt ring as sources `ISP_RINGBUFFER_WPT9` to `WPT16`.
-- Missing in drm 6.12: the ISP power and clock messages (Linux added
-  `dpm_set_isp_enable` later), and helpers to allocate GPU memory for the
-  camera (Linux's `isp_kernel_buffer_alloc()` and `isp_user_buffer_alloc()`
-  came after 6.12).
+  (`sys/compat/linuxkpi/common/include/linux/mfd/core.h`: `pr_debug("%s:
+  TODO\n")`). The interrupt mapping the children use,
+  `amdgpu_irq_create_mapping()`, returns 0 on FreeBSD (`amdgpu_irq.c`,
+  `#elif defined(__FreeBSD__) return (0)`).
+- The facts the camera driver needs from amdgpu are in that MIT file: the
+  ISP window starts at the GPU register base, and the ISP raises its
+  interrupts on amdgpu's interrupt ring as sources `ISP_RINGBUFFER_WPT9` to
+  `WPT16`.
+- Missing in drm-kmod: the code that sends the ISP power and clock
+  messages (Linux's `dpm_set_isp_enable`), the GPU memory helpers for the
+  camera (Linux's `isp_kernel_buffer_alloc()`), and the GPIO lookup table
+  for the enable line (Linux's `GPIO_LOOKUP("AMDI0030:00", 85,
+  "enable_isp", ...)`). All three came to Linux after 6.14.
 - `video(4)` provides everything on the application side. Its buffers are
   ordinary kernel memory owned by the framework; a driver fills one with
   `video_buf_acquire()`, `video_buf_write()` and `video_buf_done()`, as
   `uvideo(4)` does for each USB frame.
 
-### Proposed structure
+### Structure
 
-Two parts, both in the drm-kmod port, because the camera needs amdgpu's
-internals (its register mapping, interrupt ring, GPU memory manager and SMU
-messages) and those exist only there:
-
-1. **A small FreeBSD-only glue in amdgpu** (new file, BSD licence): when the
-   ISP block initializes, add a newbus child device `amdisp` under the GPU
-   device, and give it five services:
-   - read and write a 32-bit ISP register (through amdgpu's existing
-     register mapping);
-   - allocate and free a GPU buffer that the CPU can also map (a GTT buffer
-     object), returning its CPU pointer and GPU address;
-   - send an SMU message (`PowerUpIspByTile`, `PowerDownIspByTile`, the two
-     clock messages);
-   - register a handler for the ISP interrupt sources on amdgpu's interrupt
-     ring;
-   - tell the child when amdgpu suspends or resumes;
-   - drive the ISP enable line, AMD GPIO 85 (through `amdgpio(4)`).
-2. **The camera driver `amdisp`** (new file, BSD licence, written from this
-   document): a newbus driver that registers with `video(4)` and implements
-   its methods.
+Both parts live in the drm-kmod port, because the camera needs amdgpu's
+internals (its register mapping, interrupt ring, GPU memory manager and
+SMU), which exist only there.
 
 ```mermaid
 flowchart TB
-  APP["application (ffmpeg, a browser, ...)"] -->|"V4L2 ioctls on /dev/video0"| VIDEO["video(4)<br/>framework in base"]
-  VIDEO -->|"video_if methods"| AMDISP["amdisp<br/>camera driver"]
+  APP["application (v4l2-ctl, VLC, a browser)"] -->|"V4L2 ioctls on /dev/video0"| VIDEO["video(4)<br/>framework in base"]
+  VIDEO -->|"video_if methods"| AMDISP["amdisp.ko<br/>child of acpi0, ACPI node ISP1"]
   AMDISP -->|"video_buf_acquire/write/done"| VIDEO
-  AMDISP -->|"registers, GPU buffers,<br/>SMU messages, interrupts"| GLUE["amdgpu FreeBSD glue"]
+  AMDISP -->|"registers, GTT buffers,<br/>SMU requests"| GLUE["amdgpu_isp_freebsd.c<br/>(inside amdgpu.ko)"]
+  GLUE -->|"interrupt hook, stop callback"| AMDISP
+  AMDISP -->|"GPIO 85"| GPIO["amdgpio(4)"]
   GLUE --> AMDGPU["amdgpu (drm-kmod)"]
   AMDGPU --> HW["ISP 4.1 hardware + firmware"]
 ```
+
+**The glue** gives `amdisp.ko` a small interface in plain C types, so that
+amdisp builds without the LinuxKPI headers. amdgpu calls
+`amdgpu_isp_freebsd_attach()` from the ISP block's `hw_init` and
+`amdgpu_isp_freebsd_detach()` from its `hw_fini` (two `#ifdef __FreeBSD__`
+lines in `amdgpu_isp.c`). The glue publishes only ISP version 4.1.1, the
+register layout amdisp was written for.
+
+| Function | Does |
+|---|---|
+| `amdgpu_isp_fbsd_present()` | 0 when amdgpu has an ISP 4.1.1 block ready, `ENXIO` otherwise |
+| `amdgpu_isp_fbsd_rd()`, `_wr()` | read or write a 32-bit ISP register through amdgpu's register mapping |
+| `amdgpu_isp_fbsd_alloc()`, `_free()` | a GTT buffer object (system memory the GPU can reach), with its CPU pointer and GPU address |
+| `amdgpu_isp_fbsd_smu()` | one of the four ISP SMU messages: `PowerUpIspByTile`, `PowerDownIspByTile`, `SetHardMinIspxclkByFreq`, `SetHardMinIspiclkByFreq` |
+| `amdgpu_isp_fbsd_register()`, `_unregister()` | install the camera driver's interrupt hook and stop callback |
+
+For the interrupts, amdgpu's dispatcher has a second path next to the
+Linux mapping: a source registered with `amdgpu_irq_add_id()` for an IH
+client and a source number gets its `process` callback called. The glue
+registers the eight ring sources for IH client ISP
+(`SOC15_IH_CLIENTID_ISP`) when the ISP block initializes, and forwards each
+interrupt to the hook. The stop callback runs from `hw_fini`, before amdgpu
+tears the ISP block down.
+
+**The camera driver** is a newbus driver on the ACPI bus. It attaches to
+the ISP's own ACPI node, `AMDI0201` (`\_SB.ISP1`), and only when the sensor
+node `OMNI5C10` exists: the stream set-up and GPIO 85 are those of this
+camera module, and Linux sets the GPIO up only for that sensor
+(`isp_v4_1_1.c`: `if (!strcmp("OMNI5C10", acpi_device_hid(acpi_dev)))`). It
+registers with `video(4)` and gets `/dev/video0`.
+
+Alternatives considered:
+
+| Option | Why not |
+|---|---|
+| a child of `nexus` added by an identify method | attaches on any machine, with no hardware node behind it, and gets no suspend order relative to the GPU |
+| a child of amdgpu's device | not tried: amdgpu's device belongs to LinuxKPI's PCI glue, and the ACPI node already describes the ISP |
+| the driver in FreeBSD base | it needs amdgpu's internals, which are in the port |
+| the ISP writing into the `video(4)` buffers directly (no copy) | `video(4)` buffers are not visible to the GPU; the copy is 3 MB per 1080p frame, about 93 MB/s at 30 fps, the way `uvideo(4)` works |
 
 ### How the `video(4)` methods map to the protocol
 
 | `video_if` method | `amdisp` does |
 |---|---|
-| `querycap`, `enum_format`, `enum_framesizes`, `enum_frameintervals` | report NV12 and YUYV, the ten sizes from 640x360 to 2888x1808, 30 fps (static tables) |
-| `try_format`, `set_format`, `get_format` | check and remember the size and format; no hardware access |
-| `start_stream` | GPIO 85 high, power up through the SMU, set clocks, enable the tiles (`0x60000`), program the rings, release the processor, poll `0x62058` for `0x2402`, enable interrupts, send the memory pool, `SET_STREAM_CONFIG`, `SET_OUT_CHAN_PROP`, `ENABLE_OUT_CHAN`, eight meta info buffers, four or more frame buffers, `START_STREAM` |
-| interrupt | acknowledge, read responses; on "frame done", read the meta info to find the finished frame buffer, copy it into a `video(4)` buffer (`video_buf_write`, `video_buf_done`), then give the meta info buffer and the frame buffer back with `SEND_BUFFER` |
-| `stop_stream` | `ENABLE_OUT_CHAN` off, `STOP_STREAM`, wait for the responses, stop the processor, tiles off, power down through the SMU, GPIO 85 low |
+| `querycap`, `enum_format`, `enum_framesizes`, `enum_frameintervals` | report NV12 and YUYV, ten sizes from 640x360 to 2888x1808, 30 fps (static tables) |
+| `try_format`, `set_format`, `get_format` | snap the request to the nearest supported size by area, remember size and format; no hardware access; `set_format` is refused while streaming |
+| `start_stream` | GPIO 85 low, 25 ms, high, 10 ms; allocate the 16 MB ring buffer and the 2 MB log ring; `PowerUpIspByTile(0x7ff)`, both ISP clocks at `0x314`; tiles on (`0x60000`), hold the processor, program the eight rings and the log ring, release the processor, poll `0x62058` for `0x2402`, interrupts on (`0x410000`); then the cleared 100 MB memory pool, `SET_STREAM_CONFIG`, `SET_OUT_CHAN_PROP`, `ENABLE_OUT_CHAN`, eight meta info buffers, four frame buffers, `START_STREAM`, four more frame buffers; then start the service thread |
+| interrupt | the hook sets a pending flag and wakes the service thread |
+| service thread | read the response ring; on "frame done", find the frame buffer from the meta info, copy a finished frame into a `video(4)` buffer, give the meta info buffer and the frame buffer back with `SEND_BUFFER` |
+| `stop_stream` | stop the thread, `ENABLE_OUT_CHAN` off, `STOP_STREAM`, each waited for; processor held and reset, tiles off, `PowerDownIspByTile(0x7ff)`, free the buffers, GPIO 85 low |
+| `device_suspend`, `device_resume` | stop a running stream, restart it on resume |
 
-Copying each frame (3 MB at 1920x1080, about 93 MB/s at 30 fps) is the
-simple first step, the way `uvideo(4)` works. Letting the ISP write straight
-into the `video(4)` buffers would avoid the copy, but needs those buffers to
-be visible to the GPU, which the framework does not offer today.
+Frame buffers are allocated for the largest mode (2888x1808 YUYV, about
+10.4 MB each), so they fit every format. In NV12 the UV plane starts right
+after the width x height bytes of Y; the line pitch is the width (NV12) or
+twice the width (YUYV, firmware format `7`, against `1` for NV12).
 
-### Open questions
+### Contexts and locks
 
-- Answered: the PSP loads the ISP firmware on FreeBSD too; the boot
-  handshake succeeds (below).
-- Answered (traced on Linux, see below): one GPIO must be driven, the I2C
-  controller and the ISP's own GPIO are not used.
-- The MIPI PHY window (`0x66700`) was not accessed by the capture driver
-  either: the firmware probably programs it.
-- Suspend: the ISP must be stopped before amdgpu suspends (and it is one of
-  the S0i3 constraints, see [amdsmu_strix_halo.md](amdsmu_strix_halo.md)).
+| Context | Runs | Locks |
+|---|---|---|
+| an application's ioctl | the `video_if` methods | `video(4)` holds its `cfg_sx`; start, stop and `set_format` take `sc_lock` (sx) |
+| amdgpu's interrupt thread | the glue's `process` callback, then `amdisp_intr()` | the glue's `isp_intr_mtx`; amdisp's `sc_mtx` to set `sc_pending` |
+| the service thread | response reading, frame copy, buffer re-queue | `sc_mtx` only around its sleep; while streaming it is the only code that touches the rings |
+| suspend and resume | `amdisp_suspend()`, `amdisp_resume()` | `sc_lock` |
+| amdgpu's `hw_fini` | the stop callback | the glue's `isp_client_sx`, then `sc_lock` |
 
-### The enable GPIO, the ISP I2C bus and the ISP GPIO: traced
+The lock order is `cfg_sx` before `sc_lock` before `video(4)`'s `vd->mtx`,
+and `isp_client_sx` before `sc_lock`; no path takes them the other way. The
+thread sleeps with `msleep()` on `sc_mtx` and the interrupt hook sets
+`sc_pending` under the same mutex, so a wake-up between a ring read and the
+sleep is not lost. Stopping clears `sc_streaming` under `sc_mtx` and waits
+for the thread to exit before it sends the stop commands, so the stop
+commands never race with a re-queue from the thread.
 
-Linux also loads `pinctrl_amdisp` (a 3-line GPIO controller inside the ISP,
-`amdisp-pinctrl`), `i2c_designware_amdisp` (the ISP's I2C controller,
-"AMDISP DesignWare I2C adapter") and `amd_isp4` (matches ACPI `OMNI5C10`, the
-sensor, and creates an I2C device `ov05c10` at address `0x10` on that bus).
-An ftrace function trace of those three modules plus the generic DesignWare
-I2C and GPIO-set functions, over one capture session, and a `bpftrace` probe
-on `gpiod_set_value_nocheck()` that printed which GPIO line changed, show:
+amdgpu's ISP block has no suspend function, and the ISP loses its state
+over a suspend. The ACPI bus suspends its children in reverse order
+(`bus_generic_suspend()` in `sys/kern/subr_bus.c`: "Suspend children in
+the reverse order") and resumes them in order. `\_SB.ISP1` comes after
+`\_SB.PCI0` among `acpi0`'s children, so amdisp stops the stream before the
+GPU suspends and restarts it after the GPU has resumed.
 
-```
-gpio chip=AMDI0030:00 line=85 value=1 comm=v4l2-ctl
-gpio chip=AMDI0030:00 line=85 value=0 comm=v4l2-ctl
-```
+### What the measurements decided
 
-- The capture driver drives **line 85 of the main AMD GPIO controller**
-  (`AMDI0030`, the one FreeBSD's `amdgpio(4)` drives) high when streaming
-  starts and low when it stops (`gpiod_set_value()` from
-  `isp4sd_module_enable`). The mapping comes from amdgpu: Linux's
-  `isp_v4_1_1.c` (MIT) declares `GPIO_LOOKUP("AMDI0030:00", 85, "enable_isp",
-  GPIO_ACTIVE_HIGH)`. The ACPI sensor device `CAMF` has no GPIO resource, so
-  this number exists only in the driver. drm-kmod 6.12 does not have that
-  table yet.
-- No function of `pinctrl_amdisp`, `i2c_designware_amdisp` or the DesignWare
-  I2C core ran during the session: the host never talks to the sensor. The
-  `ov05c10` I2C device has no driver bound; Linux's table maps its "enable"
-  to `amdisp-pinctrl` line 0 for a sensor driver that does not exist. The
-  firmware drives the sensor and the MIPI PHY itself.
+Each choice below rests on a measurement. Measurements made with the earlier
+test driver (sysctl switches, polling, debug output) are marked as such.
 
-The camera's activity LED, next to the lens, is on exactly while streaming
-(checked by eye over a 10 s capture: on during, off after). Its control is
-not on the I2C bus, which stays silent. It follows the only signal that
-changes on the host side, GPIO 85. But GPIO 85 alone does not light it:
-with the capture driver unloaded (`rmmod amd_isp4_capture`, which frees the
-line; the driver holds it from load to unload), `gpioset -c gpiochip0 85=1`
-held the line high for 6 s, then toggled it three times (3 s high, 3 s low),
-and the LED stayed off every time. So the LED follows the camera module
-actually running (sensor powered and streaming, which the ISP firmware
-controls once the SMU has powered the ISP), not the enable line by itself.
-For a FreeBSD driver this means the LED comes for free: it lights when the
-stream really runs.
-
-So the FreeBSD glue needs one more service: set AMD GPIO line 85 through
-`amdgpio(4)` (a GPIO pin set on its `gpiobus`), high before the power-up
-sequence and low after power-down.
-
-### First FreeBSD step: the firmware boots
-
-A FreeBSD-only file in amdgpu, `amdgpu_isp_freebsd.c` (BSD licence, branch
-`olivier-amdisp` of a local drm-kmod tree based on `drm_v6.12.85_3`), adds a
-test switch, `sysctl hw.amdgpu.isp_boot`. Writing 1 runs the measured
-start-up: allocate the ring memory (16 MB) and the log ring (2 MB) as GPU
-buffers, send `PowerUpIspByTile(0x7ff)` and the two clock messages, enable
-the tiles, hold the processor, program the eight rings and the log ring,
-release the processor, and poll the boot status; writing 0 reverses it.
-With AMD GPIO 85 driven high first (`gpioctl -f /dev/gpioc0 85 1`, through
-`amdgpio(4)`):
-
-```
-amdisp: rings at GPU 0x7fff014b0000, log at GPU 0x7fff024b0000
-amdisp: boot status 0x2000 after 0 ms
-amdisp: boot status 0x2402 after 2 ms
-amdisp: firmware booted
-amdisp: stopped
-```
-
-The firmware reports ready after 2 ms, the same values and timing as on
-Linux, and stopping it leaves amdgpu working (no errors in the log). This
-also confirms that FreeBSD's amdgpu has the ISP firmware loaded. The GPU
-addresses have the same `0x7fff` high half as on Linux.
-
-### Second FreeBSD step: the first command is answered
-
-The same file gained a command sender and a response reader:
-`isp_send_cmd()` builds the 64-byte entry (sequence number, identifier,
-payload, checksum), writes it at the command ring's write pointer and
-advances `0x62180` by 64 bytes; `isp_poll_resp()` reads and acknowledges
-the interrupt status, then reads every response between `0x6221c` and
-`0x62220`, checks its checksum and advances `0x6221c`. `sysctl
-hw.amdgpu.isp_cmd=1` sends the first command Linux sends, `SEND_BUFFER`
-with the 100 MB memory pool (type `0xf`):
-
-```
-amdisp: sent cmd 0x02040001 seq 1 at ring offset 0x0
-amdisp: interrupt status 0x10000 at 10 ms
-amdisp: resp seq 1 type 0x00010001 w2 0x1 w3 0x2040001 w4 0x0 w5 0x0 checksum ok
-```
-
-The firmware answered in 10 ms with a valid "command done" (type
-`0x00010001`) that echoes the command's sequence number (1) and identifier,
-and raised the interrupt status bit `0x10000` seen on Linux. This confirms
-the command entry layout, the checksum rule, both ring pointer roles and
-the response format on FreeBSD.
-
-### Third FreeBSD step: the stream starts, but no frame comes
-
-`sysctl hw.amdgpu.isp_cmd=2` sends the whole Linux set-up, waiting for each
-answer: memory pool, `SET_STREAM_CONFIG`, `SET_OUT_CHAN_PROP` (NV12
-1920x1080), `ENABLE_OUT_CHAN`, eight meta info buffers, four frame buffers
-(UV plane right after the Y plane), `START_STREAM`; then it waits for a
-frame and stops. All 19 commands got a valid "command done". But instead of
-a "frame done" the firmware sent, 1.1 s after the start and again 0.27 s
-later:
-
-```
-amdisp: resp seq 1 type 0x00030002 w2 0xe w3 0x11 w4 0x0 w5 0x0 checksum ok
-```
-
-Type `0x00030002` is a second kind of notification that the Linux driver
-does not handle and that never appeared in the Linux traces. Word 3 is 17,
-the sequence number of `START_STREAM`, so this reads as "the stream started
-by command 17 failed, reason 14", and the 1.1 s delay as a timeout waiting
-for the sensor. The disable answer carried `0x1e0001` in word 4. Stopping
-worked.
-
-The likely difference: something Linux sets up when its drivers load, which
-the session traces did not cover. Candidates: the ISP's I2C controller
-(`i2c_designware_amdisp` configures it at probe, and the firmware probably
-uses it to talk to the sensor) and the ISP's own GPIO block
-(`pinctrl_amdisp`). Next: compare those register blocks on Linux and
-FreeBSD.
-
-### Fourth step: separate module, register comparison, I2C watch
-
-The test code moved out of amdgpu into its own module, `amdisp.ko`
-(`amd/amdisp/` in the drm-kmod branch): amdgpu keeps a small glue
-(`amdgpu_isp_freebsd.c`, interface in `amdgpu_isp_freebsd.h`: register
-read/write, GPU buffers, the four SMU ISP requests). amdgpu cannot be
-reloaded while the display runs, so before the split every change needed a
-reboot; now it is `kldunload amdisp; kldload amdisp`. The sysctls are now
-`hw.amdisp.boot`, `hw.amdisp.cmd`, `hw.amdisp.frame` and `hw.amdisp.log`.
-
-Register snapshot, Linux while streaming (`amdgpu_regs` debugfs, all
-registers read `0xffffffff` with the ISP off,
-[amd_isp/linux_regs_streaming.txt](amd_isp/linux_regs_streaming.txt)) against
-FreeBSD 1.5 s after `START_STREAM`:
-
-| Register | Linux | FreeBSD | Meaning |
-|---|---|---|---|
-| `0x6613c` (sensor GPIO) | `0x11` | `0x01`, `0x11` after writing bit 4 | made equal; the stream still fails |
-| `0x66404` (I2C0 target address) | `0x10` (the sensor) | `0x50` | the firmware never reaches the sensor |
-| `0x66700`-`0x66728` (MIPI PHY) | programmed | all 0 | the sensor link is never started |
-| `0x60000` | `0xf` | `0x3ef` | not understood |
-
-The ISP has three DesignWare I2C controllers (`0x66400`, `0x66500`,
-`0x66600`, each with the DesignWare identifier `0x44570140` at `+0xfc`);
-the firmware itself programs and uses the first one. The host never touches
-them on Linux. AMD GPIO 85 is really driven on FreeBSD: its pin register
-reads `0x00d50000` when set (output enable, output high, pin high) and
-`0x00940000` when cleared.
-
-Watching the first I2C controller every 100 microseconds on FreeBSD:
-
-```
-SET_STREAM_CONFIG sent
-i2c    0.1 ms tar 0x55 st 0x6  ...                    target 0x55, idle
-i2c    0.2 ms tar 0x50 st 0x23 raw 0x510 txfl 30 ...  busy with 0x50
-i2c    6.5 ms tar 0x50 st 0x6  ...                    short pause
-i2c    6.6 ms tar 0x50 st 0x23 txfl 107 ...           busy again
-i2c   98.8 ms tar 0x50 st 0x6  ...                    idle
-command done
-START_STREAM sent
-i2c    0.0 ms tar 0x50 st 0x6 ...                     no bus activity at all
-notification 0x00030002 code 0xe (twice)
-```
-
-During `SET_STREAM_CONFIG` the firmware keeps the bus busy with address
-`0x50` for about 98 ms, refilling the transmit queue (in a DesignWare
-controller read requests also go through it), with no abort. A long read
-from a module memory chip (calibration data) at `0x50` fits, but is not
-proven. After `START_STREAM` it does nothing on the bus and reports the
-failure; the sensor address `0x10` never appears.
-
-The same watch on Linux, from user space
-([amd_isp/linux_i2cwatch.c](amd_isp/linux_i2cwatch.c) reading `amdgpu_regs`
-every 66 microseconds,
-[amd_isp/linux_i2c_watch.txt](amd_isp/linux_i2c_watch.txt)):
-
-```
-559.3 ms  tar 0x55 st 0x6               idle
-565.5 ms  tar 0x10 st 0x23  busy        the sensor
-565.9 ms  tar 0x10 st 0x27  ...
-573.9 ms  all ISP registers 0xffffffff  powered off by the polling
-```
-
-Linux also sets `0x55` first, then goes straight to the sensor at `0x10`
-(less than a millisecond of traffic), where FreeBSD goes to `0x50` for
-98 ms. Reading `amdgpu_regs` during a capture made the ISP lose power after
-14 ms (the driver then logged `rb invalid: ... rd=4294967295` and failed to
-stop the stream; probably the GPU's runtime power management cutting the
-ISP domain), so this trace stops there; a capture without the polling
-worked.
-
-A tight-loop watch on FreeBSD (no delay, changes recorded in memory with
-microsecond times, 2000 changes over 200 ms) shows no `0x10` attempt at all:
-
-```
-    5 us  tar 0x1055 st 0x6  raw 0x0
-   68 us  tar 0x55   st 0x6  raw 0x0     target 0x55
-  163 us  tar 0x55   st 0x6  raw 0x10    receive-FIFO-full bit (data read from 0x55?)
-  171 us  tar 0x50   st 0x23 raw 0x510   then 0x50, busy, no abort
-```
-
-So the firmware reads something at `0x55` and then picks a path: `0x10`
-(the sensor) on Linux after about 6 ms, `0x50` on FreeBSD after 0.1 ms. Two
-timing tests changed nothing (same `0x55` then `0x50`, same failure): AMD
-GPIO 85 held low during the ISP boot and raised just before the stream
-set-up, and a 3 s wait between the boot and the set-up. Next suspect: the
-ISP firmware itself, and the two systems do not run the same one:
+**The ISP firmware version.** With the firmware FreeBSD packages today, the
+ISP boots and accepts the whole stream set-up (all 19 commands answered),
+but no frame comes. Instead the firmware sends a notification
+`0x00030002` with code `0xe`, 1.1 s after `START_STREAM`, whose word 3 is
+the sequence number of `START_STREAM`. Watching the ISP's first I2C
+controller (DesignWare, at `0x66400`) showed why (test driver): after
+reading something at address `0x55`, the firmware talks to `0x50` for 98 ms
+and never reaches the sensor at `0x10`. On Linux it goes from `0x55` to
+`0x10` in about 6 ms. Register snapshots agree: the I2C target stays
+`0x50` and the MIPI PHY (`0x66700`-`0x66728`) is never programmed. The two
+systems did not run the same firmware:
 
 | | Size | md5 | Build string |
 |---|---|---|---|
-| FreeBSD (`gpu-firmware-amd-kmod-isp-4-1-1`, drm-kmod-firmware fork tag `20260519`) | 6083536 | `6032620024ffecee4fb92eecc66a85ee` | `210721_SMDK 2025/02/14 06:51 E9925 7a54a07e` |
-| Ubuntu (`linux-firmware-amd-graphics 20260319.git217ca6e4-0ubuntu3.1`) | 3859408 | `c872d1bafabd9a274487d00c76bda924` | `210721_SMDK 2025/08/22 04:18 E9925 ccb1f23` |
+| FreeBSD (`gpu-firmware-amd-kmod-isp-4-1-1`, drm-kmod-firmware tag `20260519`) | 6083536 | `6032620024ffecee4fb92eecc66a85ee` | `210721_SMDK 2025/02/14 06:51 E9925 7a54a07e` |
+| Ubuntu (`linux-firmware-amd-graphics 20260319.git217ca6e4-0ubuntu3.1`), linux-firmware since 2025-08 | 3859408 | `c872d1bafabd9a274487d00c76bda924` | `210721_SMDK 2025/08/22 04:18 E9925 ccb1f23` |
 
-FreeBSD's ISP firmware is six months older: in the drm-kmod-firmware fork,
-`amdgpukmsfw-files/isp_4_1_1.bin` was last changed in 2025-12 and not
-refreshed by the later linux-firmware syncs. Since the firmware itself
-chooses the sensor path after reading `0x55`, a build that does not know
-this HP module would explain the `0x50` fallback with identical host
-commands. Next: run FreeBSD with the Ubuntu file.
+With the 2025-08 file in `/boot/firmware/amdgpu/isp_4_1_1.bin` (and the
+packaged `amdgpu_isp_4_1_1_bin.ko` moved aside), the firmware goes to the
+sensor 6.1 ms after `0x55` and frames arrive. The fix belongs in the
+firmware repository: freebsd/drm-kmod-firmware#45, see
+[drm_kmod_firmware_isp_report.md](drm_kmod_firmware_isp_report.md).
 
-### Fifth step: the first picture on FreeBSD
+**GPIO 85 at every stream.** Linux drives line 85 of the AMD GPIO
+controller high at stream start and low at stop (traced above). Left high
+between streams, the next `SET_STREAM_CONFIG` gets no answer (VLC:
+`libv4l2: error turning on stream: Operation timed out`), so amdisp drops
+it at every stop and at the start of every power-up. Between low and high
+it waits 25 ms, because Linux notes the hardware needs at least 20 ms
+(`isp4sd_pwroff_and_deinit`). The 10 ms after raising it was not measured.
+The line is found through ACPI: the GPIO controller with `_HID`
+`AMDI0030`, whatever its unit number.
 
-With Ubuntu's ISP firmware (build `2025/08/22`) in
-`/boot/firmware/amdgpu/isp_4_1_1.bin` and the packaged firmware module moved
-aside (`amdgpu_isp_4_1_1_bin.ko.orig`), amdgpu loads the raw file
-(`successfully loaded firmware image 'amdgpu/isp_4_1_1.bin'`) and the
-firmware behaves as on Linux: after `0x55` it goes to the sensor at `0x10`
-(6.1 ms later, like Linux's 6 ms), `SET_STREAM_CONFIG` takes 177 ms, and
-frames arrive.
-
-`amdisp.ko` now gives every finished buffer back to the firmware (the meta
-info and the frame buffer, two `SEND_BUFFER` per frame, as Linux does) and
-streams 90 frames:
-
-```
-amdisp: frame 1 status 3 1920x1080 buffer 0 mean Y 1
-amdisp: frame 4 status 3 1920x1080 buffer 3 mean Y 1
-amdisp: frame 72 status 3 1920x1080 buffer 2 mean Y 81
-amdisp: frame 142 status 3 1920x1080 buffer 2 mean Y 94
-amdisp: 90 frames
-```
-
-The first frames are dark while the firmware's auto exposure settles, then
-the brightness reaches 80-94 out of 255. The last frame, read with
-`sysctl -b hw.amdisp.frame` and converted with
-`ffmpeg -f rawvideo -pix_fmt nv12 -s 1920x1080`, is a correct, well-exposed
-picture of the room (not kept, it shows a person).
-
-So the stream failure was the firmware, not the driver: FreeBSD's
-`gpu-firmware-amd-kmod-isp-4-1-1` ships a February 2025 ISP firmware that
-does not drive this HP module, and refreshing `isp_4_1_1.bin` in the
-drm-kmod-firmware fork and the port is needed for any FreeBSD camera
-driver here.
-
-### Sixth step: `/dev/video0`, `v4l2-ctl` and VLC
-
-`amdisp` is now a newbus driver (a child of `nexus`, attached only when
-amdgpu has an ISP 4.1 block) that registers with `video(4)`:
-
-```
-amdisp0: <AMD ISP 4.1 camera (test)>
-amdisp0: registered as /dev/video0
-```
-
-It offers one mode, NV12 1920x1080 at 30 frames per second, through the
-`video_if` methods (`querycap`, `enum_format`, `enum_framesizes`,
-`enum_frameintervals`, formats, input, `start_stream`, `stop_stream`).
-`start_stream` boots the ISP firmware and sends the stream set-up; a kernel
-thread then reads the response ring every millisecond, copies each finished
-frame into a `video(4)` buffer (`video_buf_acquire`, `video_buf_write`,
-`video_buf_done`) and gives the ISP buffers back; `stop_stream` stops the
-thread, sends the stop commands and powers the ISP down.
-
-The driver drives AMD GPIO 85 itself (through `amdgpio(4)`'s GPIO
-interface): low then high at each stream start, low at stop. Left high
-between streams, as in the first version, the second stream start got no
-answer to `SET_STREAM_CONFIG` (VLC: `libv4l2: error turning on stream:
-Operation timed out`).
-
-Measured, with the 2025/08 ISP firmware:
-
-| Test | Result |
-|---|---|
-| `v4l2-ctl --all` | driver `amdisp`, capture + read/write + streaming, NV12 1920x1080, sRGB |
-| `v4l2-ctl --stream-mmap=4 --stream-count=60`, three times in a row | 60 frames each at 23.8 fps, clean stop |
-| `vlc v4l2:///dev/video0` | live picture; VLC selects I420 and `libv4l` converts from NV12; first picture received, clean stop |
-
-Limits of this version: 24 fps instead of 30 (a lost frame in five, found
-and fixed later, see the root cause below), one mode (VLC needs `--live-caching=0` for low
-latency), and it needs the newer ISP firmware.
-
-Latency: the second seen in VLC is VLC's own buffering
-(`--live-caching`, "Caching value for cameras and microphones", 300 ms by
-default, plus its decoder and display queues): with
-`vlc --live-caching=0 v4l2:///dev/video0` the delay is gone (checked by eye
-on the laptop). On the driver side a frame waits at most for the next 1 ms poll
-and its copy (a few ms); the ISP keeps four frame buffers in flight, so a
-frame can be up to about 130 ms old when delivered; `video(4)` timestamps
-each buffer with the uptime when it is completed. A precise measurement (a stopwatch on screen against the captured frame)
-is still to do.
-
-Frame rate: 24 fps on FreeBSD, 30 on Linux, in the same scene under the same
-lamp (Linux: 29.8 fps, 33.5 ms between firmware frame timestamps; FreeBSD:
-23.8 fps, 41.5 ms between "frame done" responses). It is not the driver: the
-copy into the `video(4)` buffer takes under 0.1 ms, a buffer is always free,
-and polling the response ring every 0.1 ms instead of every 1-2 ms changes
-nothing. It is not the light either (no change in front of a lamp). Linux
-sends the same SMU messages during a capture (`PowerUpIspByTile 0x7ff`,
-both ISP clocks at `0x314`, `PowerDownIspByTile`), and with the same ISP
-firmware every ISP register read while streaming is identical on both
-systems, including the tiles (`0x60000` = `0xf`), the I2C controllers and
-the MIPI PHY. A steady 41.5 ms looks like the firmware choosing a 24 fps
-sensor mode; what makes it choose is still unknown (candidates: the real
-clock frequencies behind the SMU requests, or SoC power state set on Linux
-by `amd_pmf`, which FreeBSD lacks). A test with eight frame buffers got no
-frames and a test with two crashed the laptop; the driver stays at four.
-
-Later tests, all without effect on the frame rate:
-
-| Test | Result |
-|---|---|
-| clear the 100 MB firmware pool before handing it over (drm-kmod returned it with stale data in 21108 of its 25600 pages) | 23.86 fps; clearing kept as a fix |
-| ISP clock requests at power-up: skipped, `0x314` (Linux), 500, 1000, 1200 | 41.5-42.0 ms, 23.85-23.87 fps in every case |
-| Linux: platform profile `low-power`, `balanced`, `performance` | 29.8-30.0 fps in every case |
-| Linux: `amd_pmf` and `amdxdna` unloaded at run time | 29.83 fps |
-
-So the ISP clock requests do not limit the frame rate (even skipping them
-changes nothing), and on Linux neither the platform profile nor `amd_pmf`
-at run time brings it down to 24.
-
-The firmware's own clock explains the number. Word 2 of the meta info
-(offset `0x08`) is a timestamp in firmware ticks. Over 30 frames, mid-stream,
-in the same scene with the same firmware (`hw.amdisp.meta` on FreeBSD,
-`bpftrace` on the driver's meta buffers on Linux):
-
-| | Ticks for 30 frames | Real time per frame | One tick | Clock |
-|---|---|---|---|---|
-| Linux (29.8 fps) | 24121608 | 33.54 ms | 41.7 ns | 24.0 MHz |
-| FreeBSD (23.9 fps) | 24121528 | 41.5 ms | 51.6 ns | 19.4 MHz |
-
-The firmware counts the same 804051 ticks per frame on both systems: in its
-own time it produces the same 30 fps stream. On FreeBSD its reference clock
-runs at about 19.4 MHz instead of 24 MHz (the usual camera master clock,
-and the 24 MHz that Linux's `amd_isp4.c` declares for this sensor), so every
-frame takes 1.237 times longer, exactly 41.5 / 33.5 ms. The rest of the
-meta info has the same layout and fixed values on both. The host does not
-program this clock on Linux (no clock divider among the driver's register
-accesses), so it is an SoC clock set by the SMU or the platform firmware. (A later measurement contradicts this reading: the ISP's I2C
-controller runs at the same speed on both systems, see the sensor
-register read below. The meta word is probably derived from the sensor's
-frame timing rather than counted by a free-running timer.)
-
-Tested and ruled out: the `ig4(4)` patch that gives the AMD platform I2C
-controllers their 150 MHz input clock (branch `olivier-ig4-amd-clock`,
-needed on this laptop anyway and now in the test kernel). With it the frame
-interval stays at 41.4 ms and the ticks per 30 frames at 24109836. It only
-changes how FreeBSD computes those buses' timings; the ISP's three I2C
-controllers are not `AMDI0010` devices and are programmed by the firmware,
-and on Linux the `AMDI0010` 150 MHz clocks are fixed-rate entries with no
-hardware behind them (`/sys/kernel/debug/clk/clk_summary`). Not tested: Linux booted with `amd_pmf`
-never loaded.
-
-Linux does not choose this clock either. The camera driver has no clock
-code, amdgpu only asks the SMU for a 788 MHz minimum on the two ISP clocks
-(`isp_v4_1_1.c`, the same two messages FreeBSD sends), and the 24 MHz in
-`amd_isp4.c` is a property for an `ov05c10` sensor driver that is not in
-the tree. Ubuntu does not ship one either: its `i2c-ov05c10` device has no
-driver bound while Linux streams 30 fps, so the ISP firmware alone drives
-the sensor on Linux, as on FreeBSD. The ACPI sensor device (`CAMF`, `OMNI5C10`) has only `_STA` and a
-`_DSM` returning constants, no power method. The SMU has no message that
-reads an ISP clock, and its metrics table has no ISP clock field.
-
-What the SMU does report was compared during a 1920x1080 NV12 stream. On
-FreeBSD, amdgpu's `gpu_metrics` table and the SMU feature mask come from
-`sysctl -b hw.amdisp.gpu_metrics` and `hw.amdisp.smu_features`; on Linux,
-from sysfs `gpu_metrics` and the "SMC Feature Mask" line of debugfs
-`amdgpu_pm_info`. `amd_isp/gpu_metrics_decode.py` decodes both:
-
-| | FreeBSD (23.9 fps) | Linux (29.7 fps) |
-|---|---|---|
-| SMU feature mask | `0x5eb5f3f2cbfffffd` | `0x5eb5f3f2cbfffffd` |
-| GFXCLK / SOCCLK / VCLK / VPECLK | 600 / 600 / 800 / 800 MHz | 600 / 600 / 800 / 800 MHz |
-| FCLK / UCLK | 465 / 432 MHz | 1637 / 931 MHz |
-| NPU clocks (ipuclk / mpipu) | 12 / 6 MHz | 0 / 0 MHz |
-
-The feature masks are identical, including ISP DPM (bit 18) and ISP clock
-deep sleep (bit 55). The fabric and memory clocks are not the cause: with
-`power_dpm_force_performance_level` set to `low` Linux runs at FCLK 401 and
-UCLK 401 MHz and still streams 29.85 fps. The NPU clock difference is
-untested: removing Linux's `amdxdna` driver leaves the NPU clocks at 0 and
-the stream at 29.85 fps, so Linux cannot reproduce FreeBSD's NPU state.
-The ISP firmware's log ring stays empty on Linux too (write pointer 0 with
-debugfs `amd_isp4/fw_log_enable` set), and the firmware interface has no
-command to raise its log level.
-
-Two host-side differences from Linux's sequence were tested and ruled
-out. Linux writes `ISP_POWER_STATUS` (`0x60000`) = `0x7ff` before its two
-788 MHz clock requests, FreeBSD after them; with FreeBSD's order changed to
-Linux's the frame interval stays at 41.5 ms. FreeBSD sets bit 4 of the
-sensor GPIO (`0x6613c`) from the host before the stream set-up, while on
-Linux nothing on the host writes it (only the missing `ov05c10` driver
-would); without that write the firmware sets the bit itself, the stream
-works, and it still runs at 23.9 fps.
-
-Every SMU message from boot on was logged on both systems (FreeBSD: a
-`printf` in `smu_cmn_send_smc_msg_with_param`; Linux: `options amdgpu
-dyndbg="file smu_cmn.c +p"`). A stream sends the same four messages on
-both: `PowerUpIspByTile` `0x7ff`, `SetHardMinIspxclkByFreq` and
-`SetHardMinIspiclkByFreq` `0x314`, `PowerDownIspByTile` `0x7ff` at stop.
-Initialisation differs only in order and in one pair: Linux powers the
-ISP tiles up and down again (16 ms apart, while its ISP child devices
-probe), FreeBSD does not touch the ISP until the first stream. FreeBSD
-streams after an earlier stream, which went through the same power
-cycle, still run at 24 fps, so that pair is not the cause either.
-
-The sensor's own registers were then read while streaming on both
-systems, through the ISP's first I2C controller (DesignWare, at ISP
-offset `0x66400`) that the firmware drives: on FreeBSD with a debug
-sysctl in `amdisp`, on Linux with `amd_isp/linux_sensor_read.py` over
-debugfs `amdgpu_regs`, the same register sequence on both. A read is
-issued only when the controller is enabled, idle, with empty FIFOs and
-already aimed at the sensor (`IC_TAR` `0x10`), and the sensor's page
-register (`0xfd`) is never written, so the firmware's own transfers are
-not disturbed (the streams kept running at their usual rate). Register
-addresses are from AMD's OV05C10 driver submission (v4, July 2025, not
-merged), used here as a reference only:
-
-| Register (page 1) | FreeBSD (23.9 fps) | Linux (29.8 fps) |
-|---|---|---|
-| `0xfd` page | `0x01` | `0x01` |
-| exposure `0x02`-`0x04` | `0x000d1e` | `0x000d1e` |
-| VTS `0x05`-`0x06` | `0x0744` (1860) | `0x0744` (1860) |
-| timing VTS `0x35`-`0x36` | `0x0e88` | `0x0e88` |
-| HTS `0x37`-`0x38` | `0x0192` | `0x0192` |
-
-The firmware programs the sensor's frame timing identically, and 1860
-lines is the 30 fps value of AMD's driver; on FreeBSD the sensor still
-delivers 24 frames a second, so its pixel clock is slower: either its
-input clock (MCLK) or its PLL (page 0, not read, since that needs a page
-switch under the firmware) differs.
-
-The I2C controller also gives a clock check on the ISP side. The firmware
-sets its fast-mode SCL counts in controller clock cycles (`HCNT`/`LCNT`
-15/31 on both), so a slower ISP clock would stretch every transfer. One
-register read (address byte, restart, one data byte) takes a median of
-105.3 us on FreeBSD (p10-p90 105.2-106.4, 300 reads) and 105.7 us on Linux
-(104.9-106.0): the same. The ISP's I2C clock, and with it presumably the
-ISP's reference clock, is not slower on FreeBSD; the 19.4 MHz derived
-from the meta word above does not hold.
-
-A read-only dump of the FCH MISC clock block (`0xFED80E00`-`0xFED80EFF`,
-where AMD's oscillator outputs are controlled) during a stream is the same
-on both systems except `0xFED80E78`/`0xE7C`, which change between reads
-or between boots (`0xb0003f64` on FreeBSD, `0xb000aa8f` on Linux, upper
-half constant). They look like status, not configuration, and are
-undocumented.
-
-Page 0 was then read too (`amd_isp/linux_sensor_page0.py` on Linux, the
-same sequence in the debug sysctl on FreeBSD). This one has to write the
-page register under the firmware, so it waits for the end of a firmware
-I2C burst plus 1 ms of quiet, switches to page 0, reads 40 registers,
-checks the page is still 0 (no firmware write in between), and restores
-page 1; the window is about 5 ms and the streams kept their rate. Two
-reads on each system, all identical:
-
-```
-00=43 01=05 02=56 10=00 11=4e 12=12 13=05 14=78 15=02 16=00 17=00 18=00
-19=06 1a=02 1b=96 1c=08 1d=00 1e=42 1f=1f 20=1f 21=00 22=08 23=10 24=01
-25=00 26=00 27=03 28=00 29=00 2a=00 2b=00 2c=00 2d=00 2e=00 2f=00 c0=0c
-c1=08 c2=00 c3=00 e7=00
-```
-
-`0x00`-`0x02` is the chip ID (`0x430556`), and the registers AMD's
-driver writes on page 0 at start (`0x14` = `0x78`, `0xc1`, `0x20`, `0x21`,
-`0xe7`) hold the same values on both systems. The sensor is programmed the
-same in everything read, on both pages, yet it delivers 30 frames a
-second on Linux and 24 on FreeBSD. What is left is outside the registers:
-the clock the sensor receives (MCLK), whose source on this laptop is not
-known, or an external frame trigger, if the ISP paces the sensor.
-
-**Root cause, found later: no clock at all, a lost frame in every five.**
-Every measurement above averaged many frames. The per-frame timestamps
-(`v4l2-ctl --verbose`) show the real pattern on FreeBSD: three gaps of
-about 33.5 ms, then one of 67 ms, over and over, always before the same
-buffer:
+**Eight frame buffers, four after the start.** With four frame buffers the
+stream ran at 23.9 fps instead of 30. Averages over many frames pointed at a
+slow clock, but the per-frame timestamps (`v4l2-ctl --verbose`) showed the
+real pattern: three gaps of about 33.5 ms, then one of 67 ms, over and
+over:
 
 ```
 seq 100 delta 67.072 ms
@@ -980,29 +588,32 @@ seq 103 delta 34.001 ms
 seq 104 delta 66.999 ms
 ```
 
-The sensor runs at 30 fps on both systems, as its registers say; FreeBSD
-delivers four frames out of every five, and 29.85 x 4 / 5 = 23.88, the
-measured rate. The 1.237 ratio and the "19.4 MHz clock" were an artefact
-of averaging: the meta word at `0x08` counts sensor frames' worth of time,
-and a lost frame is still counted. A counter in `isp_frame_done` confirms
-it: 15 times per 60 delivered frames, the firmware returns a meta info
-buffer with no frame buffer in it, because none was queued when that
-sensor frame started.
+The sensor runs at 30 fps and one frame in five is lost: 29.85 x 4 / 5 =
+23.88. A counter showed it (test driver): 15 times per 60 delivered
+frames, the firmware returned a meta info buffer with no frame in it,
+because no frame buffer was queued when that sensor frame started. Linux
+gives eight: `isp4_video.c` raises any buffer request to
+`ISP4IF_MAX_STREAM_BUF_COUNT` (8), and its command trace shows four
+`SEND_BUFFER` before `START_STREAM` and four after it. Sending all eight
+before the start gets no frame at all. With four before and four after,
+FreeBSD streams at 29.8 fps with no lost frame.
 
-The driver gave the firmware four frame buffers and re-queued each one
-as soon as it was copied. Linux gives eight: `isp4_video.c` raises any
-buffer request to `ISP4IF_MAX_STREAM_BUF_COUNT` (8), and the command trace
-shows four `SEND_BUFFER` before `START_STREAM` and four after it. (The
-earlier eight-buffer test sent all eight before the start and got no
-frames.) With eight buffers, four sent after `START_STREAM`, FreeBSD
-streams at 29.83 fps, 33.5 ms per frame, no meta info without a frame:
-the same as Linux.
+The averaging trap cost a long detour. Before the per-frame pattern was
+seen, these were all measured and ruled out (test driver): the ISP clock
+requests (skipped, `0x314`, 500, 1000, 1200: always 23.85-23.87 fps), the
+order of the tile write and the clock requests, the sensor GPIO write, the
+SMU messages (the same four on both systems, logged from boot), the SMU
+feature mask (identical), the fabric and memory clocks (Linux still streams
+29.85 fps at FCLK and UCLK 401 MHz), the sensor's frame timing registers
+and its whole page 0 (identical on both systems), and the ISP's I2C speed
+(105.3 us per register read on FreeBSD, 105.7 us on Linux).
 
-Eight buffers then exposed a bug in the stop path. Back-to-back stream
-starts across formats reset the laptop twice (no panic message, no dump)
-and once left the ISP firmware unable to boot (status `0x2400` until a
-reboot), while the four-buffer driver ran 20 starts cleanly. The kernel
-log, streamed live to another machine during a failing run, shows why:
+**Wait for the done of the command just sent.** Each "command done"
+carries the sequence number of its command in word 2. With eight buffers,
+waiting for the first "command done" in the ring, whatever it answered,
+reset the laptop twice and once left the ISP unable to boot until a reboot
+(status `0x2400`). The kernel log, streamed to another machine during a
+failing run, shows why (test driver):
 
 ```
 sent cmd 0x02010005 seq 142                       ENABLE_OUT_CHAN (disable)
@@ -1013,135 +624,79 @@ resp seq 142 ... w2 0x8e w3 0x2010005             done of ENABLE_OUT_CHAN
 stopped                                           ISP powered down
 ```
 
-`isp_cmd_wait()` returned on the first "command done" in the response
-ring, whatever command it answered. When the stream stops, the dones of
-the last buffer re-queues are still waiting there, so the wait for
-`ENABLE_OUT_CHAN` returned on one of them, the wait for `STOP_STREAM`
-returned on the done of `ENABLE_OUT_CHAN`, and the driver halted and
-powered down the ISP while the firmware was still stopping the stream,
-with frame buffers in flight. With four buffers the race was rare; with
-eight, more re-queues are pending at stop and it hit within a few
-starts. A "command done" carries the command's sequence number in word 2
-(and its identifier in word 3), so `isp_cmd_wait()` now waits for the done
-whose word 2 is the sequence number of the command it sent. In the fixed
-driver `STOP_STREAM`'s own done (`w2 0x8f w3 0x2010008`) arrives 44 ms
-after the command, and only then is the ISP powered down. The start path
-also waits 25 ms, not 10, between dropping and raising GPIO 85: Linux
-notes that the hardware needs at least 20 ms (`isp4sd_pwroff_and_deinit`).
+The dones of the last re-queues answered the waits for `ENABLE_OUT_CHAN`
+and `STOP_STREAM`, and the ISP was powered down while the firmware was
+still stopping, with frame buffers in flight. `amdisp_cmd_wait()` records
+the sequence number at send time and returns only on the done whose word 2
+matches; frames finishing meanwhile do not confuse it. `STOP_STREAM`'s own
+done arrives about 44 ms after the command. While the stream stops, no
+buffer is re-queued.
 
-Five formats in turn (1920x1080 YUYV, 640x360, 2888x1808, 1920x1080 and
-1280x720 NV12), one stream start each, 60 frames per stream:
-
-| Driver | Starts | Result |
+| Driver (test driver) | Starts | Result |
 |---|---|---|
 | four frame buffers | 20 | all streams OK, 23.9 fps |
-| eight buffers, old command wait | 4, 1, 1 (three runs) | two laptop resets, one ISP that no longer boots |
-| eight buffers, command wait matched by sequence number | 25 + 10 | all streams OK, 29.8 fps, no lost frame |
+| eight buffers, first "command done" accepted | 4, 1, 1 (three runs) | two laptop resets, one ISP that no longer boots |
+| eight buffers, done matched by sequence number | 25 + 10 | all streams OK, 29.8 fps, no lost frame |
 
-The two changes are commits `74e70fb273` ("amdisp: Wait for the done of
-the command just sent") and `08d18e0bde` ("amdisp: Give the firmware eight
-frame buffers") on branch `olivier-amdisp`.
+**A retry for the first command.** About one start in sixty gets no
+answer to its first command after the firmware boot, the memory pool
+`SEND_BUFFER` or `SET_STREAM_CONFIG`: 5 time-outs in about 244 starts of
+the current driver, 2 in 150 starts of a variant. A full power cycle and a
+second try recovered every one.
+Each wait is bounded at 2000 ms: a whole start, all its commands included,
+took 256 to 511 ms in 60 starts (DTrace on `amdisp_start`, one start
+2048-4095 ms with a time-out and the retry). The boot poll waits up to
+1000 ms for a boot measured at 2 ms.
 
-The first stream start after a boot sometimes gets no answer to
-`SET_STREAM_CONFIG` (seen twice in a day of tests); the next start works.
-`start_stream` now handles it: on that time-out it powers the ISP down,
-drops GPIO 85, logs `amdisp: stream start timed out, retrying`, and runs
-the whole power-up and set-up once more. The normal path is tested (three
-streams in a row, no retry); the retry path is not yet, since the time-out
-cannot be triggered on demand.
+**What the firmware is given, and what is checked.**
 
-### Seventh step: YUYV
+- The 100 MB memory pool is cleared before it is handed over: drm-kmod
+  returned it with stale data in 21108 of its 25600 pages. Clearing it did
+  not change the frame rate; it is kept so that the firmware starts from
+  known memory.
+- The sensor GPIO register `0x6613c` (bit 4) is left to the firmware. Linux
+  never writes it from the host, and the firmware sets the bit itself.
+  Over 150 starts each, writing it from the driver gave 2 time-outs, not
+  writing it 3, and every start succeeded.
+- A frame is delivered only when its meta info has the preview channel
+  enabled (offset `0x10`) and status 3 (done), and the flag is cleared
+  before the meta buffer goes back, so the frame address left from an
+  earlier use is never matched again. Linux checks the same two fields
+  (`isp4_subdev.c`).
+- Ring pointers read back from the ISP must be below the ring size and on
+  an entry boundary, and a response with a bad checksum is skipped. Linux
+  makes the same checks (`isp4_interface.c`). Without them, a pointer read
+  as `0xffffffff` (the ISP gone) would send a 64-byte write about 4 GB past
+  the ring's mapping.
 
-The driver now offers a second mode, YUYV 1920x1080 at 30 fps, next to
-NV12. The firmware's image format for it is `7` ("YUV 4:2:2 interleaved",
-against `1` for NV12; a constant of the firmware interface, from the format
-list in Linux's driver header). `SET_OUT_CHAN_PROP` then carries a luma
-pitch of 3840 bytes (twice the width) and no chroma plane, and each
-`SEND_BUFFER` describes a single 4147200-byte plane. Frame buffers are
-allocated at the YUYV size so they fit both formats; `set_format` switches
-between them (refused while streaming).
+**Interrupts, not polling.** The service thread sleeps until the hook
+wakes it, with a 100 ms timeout as a safety net. About 3.5 interrupts come
+per frame (test driver: 452 for 130 frames): one per response, that is the
+"frame done" and the two "command done" for the buffers given back, plus
+the set-up commands.
 
-| Test | Result |
-|---|---|
-| `v4l2-ctl --list-formats-ext` | `NV12` and `YUYV`, both 1920x1080 at 30 fps |
-| `v4l2-ctl --set-fmt-video=...pixelformat=YUYV --stream-count=90` | 90 frames at 23.8 fps, 3840 bytes per line, 4147200 per image; the last frame decodes correctly as `yuyv422` (correct colours, mean Y 85) |
-| `vlc --live-caching=0 --v4l2-chroma=YUYV v4l2:///dev/video0` | VLC takes YUYV directly (`selected format YUYV (YUY2)`, no conversion), live picture |
+### What the driver does not do
 
-The copy into the `video(4)` buffer takes 0.17 ms per YUYV frame (4 MB),
-against 0.09 ms for NV12 (3 MB).
-
-### Eighth step: the ISP interrupt through amdgpu
-
-In Linux the camera's interrupts reach its driver through amdgpu's generic
-interrupt mapping (`amdgpu_irq_create_mapping()`), which is compiled out on
-FreeBSD (the function returns 0). amdgpu's interrupt dispatcher has a
-second path, though: a source registered with `amdgpu_irq_add_id()` for a
-given IH client and source number gets its `process` callback called. The
-glue now registers one source for IH client ISP (`SOC15_IH_CLIENTID_ISP`,
-`0x05`) and the eight ring-buffer sources Linux uses
-(`ISP_4_1__SRCID__ISP_RINGBUFFER_WPT9` to `WPT16`, from amdgpu's MIT
-headers), once, when the ISP block initializes, and forwards each interrupt
-to the handler the camera driver installs with
-`amdgpu_isp_fbsd_set_intr()` (glue interface version 2).
-
-In `amdisp` the handler only counts and wakes the service thread, which now
-sleeps until woken instead of waking every millisecond (a 100 ms timeout
-stays as a safety net). Measured over a 130-frame `v4l2-ctl` capture:
-
-```
-hw.amdisp.intr_count: 452
-amdisp: 60 frames: interval 41513 us, copy 252 us, no buffer 0
-23.83 fps
-```
-
-About 3.5 interrupts per frame: one per response (the "frame done" and the
-two "command done" answers for the buffers given back each frame, plus the
-set-up commands). Frame delivery is unchanged; the frame rate stays at the
-firmware's 41.5 ms.
-
-### Ninth step: all ten frame sizes
-
-The driver now offers the ten sizes the Linux driver offers, each in NV12
-and YUYV at 30 fps (20 modes): 640x360, 640x480, 1280x720, 1280x960,
-1920x1080, 1920x1440, 2560x1440, 2880x1620, 2880x1624 and 2888x1808.
-`SET_OUT_CHAN_PROP` takes the chosen width and height, with a line pitch of
-the width (NV12) or twice the width (YUYV); in NV12 the UV plane starts
-right after the width x height bytes of Y. `try_format` and `set_format`
-snap any request to the nearest supported size (by area), and the four
-frame buffers are allocated for the largest mode (2888x1808 YUYV, about
-10.4 MB each).
-
-| Mode | fps | Bytes, 40 frames | Firmware meta info |
-|---|---|---|---|
-| 640x360 NV12 | 23.6 | 13824000 (40 x 345600) | 640x360 |
-| 1280x720 YUYV | 23.5 | 73728000 | 1280x720 |
-| 1920x1440 NV12 | 23.6 | 165888000 | 1920x1440 |
-| 2888x1808 NV12 | 23.8 | 313290240 | 2888x1808 |
-| 2888x1808 YUYV | 23.9 | 417720320 | 2888x1808 |
-
-Every run delivered exactly 40 frames of the right size, and the firmware's
-meta info reports the requested size. Frames at the two extremes (2888x1808
-NV12 and 640x480 YUYV) decode to correct pictures with no stride errors.
-The frame rate stays at about 24 fps at every size (30 fps since the
-eight-buffer fix described above).
+- It copies each frame (see the alternatives above).
+- When amdgpu stops the ISP under a running stream (amdgpu detach), or a
+  restart after resume fails, `video(4)` has no call to fail a running
+  stream: a reader stays blocked until it closes the device or gets a
+  signal.
+- A GPU reset does not run the ISP's `hw_fini` or `hw_init`: the ISP
+  restarts without amdisp knowing, and the stream stops without notice.
+- Responses posted to the global response ring (slot 11) are not read.
+  None was seen in any test.
+- The IR camera (Himax HM1092) has no driver on any system.
 
 ## 5. Next steps
 
-1. Done: the register-level protocol above (`mmiotrace` needs the module
-   reloaded: use `rmmod amd_isp4_capture`, never `modprobe -r`, see below;
-   `mmiotrace` also takes every CPU but one offline until it is turned off).
-2. Done: command payloads, ring entries, responses and the meta info
-   fields above.
-3. Done: design above (drm-kmod glue plus an `amdisp` driver on `video(4)`).
-4. Done: GPIO and I2C use traced (only AMD GPIO 85 matters).
-5. Done: firmware boot on FreeBSD (`hw.amdgpu.isp_boot`).
-6. Done: first command and its response, by polling.
-7. The stream set-up commands and the meta info and frame buffers, then
-   one frame by polling, then the interrupt through amdgpu's interrupt
-   ring, then streaming into `video(4)` buffers, then move the code into
-   the `amdisp` child device.
+1. Pull request to freebsd/drm-kmod for the two commits.
+2. freebsd/drm-kmod-firmware#45 (the 2025-08 `isp_4_1_1.bin`), then a
+   graphics/gpu-firmware-amd-kmod bump to a tag that has it.
+3. A real suspend-to-idle cycle while streaming (tested only with `devctl
+   suspend`), and amdgpu detach while streaming.
 
-## Pitfall met on the way
+## Pitfalls met on the way
 
 `modprobe -r amd_isp4_capture` on Ubuntu also unloads the modules it depended
 on that nothing else uses, here amdgpu, and amdgpu's ISP teardown then crashed
@@ -1157,6 +712,22 @@ and the error path then blocks forever in `isp4sd_stop_stream` (called from
 the next reboot hung; a forced power off was needed. Always set the format
 (`--set-fmt-video`) in the same `v4l2-ctl` call.
 
+Reading `amdgpu_regs` from user space during a Linux capture made the ISP
+lose power after 14 ms (the driver then logged `rb invalid: ...
+rd=4294967295` and failed to stop the stream), so register watches on Linux
+cover only the first milliseconds of a stream.
+
+On FreeBSD, `kldload amdgpu` loads the first `amdgpu.ko` found along
+`kern.module_path`. A kernel directory listed first that still holds an
+older `amdgpu.ko` wins over `/boot/modules`, and the load then fails on a
+symbol of the newer `drm.ko` (`link_elf_obj: symbol drm_fbdev_ttm_setup
+undefined`). Load a test build by its full path.
+
+When the build machine and the test machine have clocks a few minutes
+apart, `make` on the test machine can see a freshly copied source as older
+than the object built before, and skip the rebuild. Check the md5 of the
+installed module against the build.
+
 ## Tested
 
 | Configuration | Result |
@@ -1169,14 +740,15 @@ the next reboot hung; a forced power off was needed. Always set the format
 | Ubuntu, 5-frame sessions with ftrace on `pinctrl_amdisp`, `i2c_designware_amdisp`, `amd_isp4`, DesignWare I2C, and `bpftrace` on GPIO sets | only AMD GPIO 85 toggles (high at start, low at stop); no I2C traffic |
 | Ubuntu, activity LED: 10 s capture, then GPIO 85 driven by hand with the driver unloaded | LED on during the capture only; GPIO 85 alone (6 s high, then 3 toggles) leaves it off |
 | Ubuntu, 10-frame session under `mmiotrace` after `rmmod`/`modprobe` | 768 register accesses, [amd_isp/linux_stream_mmio.txt](amd_isp/linux_stream_mmio.txt) |
-| FreeBSD, `hw.amdgpu.isp_boot=1` with GPIO 85 high | firmware boot status `0x2402` after 2 ms; stop leaves amdgpu working |
-| FreeBSD, `hw.amdgpu.isp_cmd=1` (memory pool `SEND_BUFFER`) | "command done" in 10 ms, sequence and identifier echoed, checksum valid |
-| FreeBSD, `hw.amdgpu.isp_cmd=2` (full set-up, `START_STREAM`) | all 19 commands acknowledged; no frame, notification `0x00030002` code `0xe` after 1.1 s |
-| FreeBSD, `hw.amdisp.cmd=2` with the old (2025/02) ISP firmware | no frame: firmware reads `0x50`, notification `0x00030002` code `0xe` |
-| FreeBSD, `hw.amdisp.cmd=2` with Ubuntu's (2025/08) ISP firmware | 90 frames 1920x1080 NV12, correct picture |
-| FreeBSD, `/dev/video0` with `v4l2-ctl` and VLC | 23.8 fps, live picture in VLC, repeated streams work |
-| FreeBSD, `/dev/video0` in YUYV with `v4l2-ctl` and VLC | 23.8 fps, correct picture, VLC uses YUYV directly |
-| FreeBSD, interrupt-driven (amdgpu IH client ISP) | 452 interrupts for 130 frames, 23.8 fps, no polling |
-| FreeBSD, ten sizes 640x360 to 2888x1808, NV12 and YUYV | all modes stream at about 24 fps, correct size and picture |
-| FreeBSD, eight frame buffers and matched command wait, 35 back-to-back starts over five formats | 29.8 fps, no lost frame, no failure |
+| FreeBSD, test driver, 2025-02 ISP firmware | all 19 set-up commands answered; no frame, firmware reads I2C `0x50`, notification `0x00030002` code `0xe` |
+| FreeBSD, test driver, 2025-08 ISP firmware | frames, correct picture; VLC and Chromium show a live picture |
+| FreeBSD 16.0-CURRENT, drm-kmod master with `pr/amdisp`, 2025-08 firmware: `kldload amdisp` | `amdisp0: <AMD ISP 4.1 camera> ... on acpi0`, `handle=\_SB_.ISP1`, `/dev/video0` |
+| same, 1920x1080 NV12, 2888x1808 YUYV, 640x360 YUYV | 29.75-29.86 fps each |
+| same, 10 start/stop cycles of 30 frames | 30 frames every time; the last frame holds a real picture (mean Y 85, 50 zero bytes of 2073600) |
+| same, 60 starts over three formats (1920x1080 NV12, 2888x1808 YUYV, 640x360 YUYV), 10 frames each | every stream OK with the right byte count; 1 start had no answer to its first command and recovered through the retry |
+| same, 150 starts at 640x360, against 150 with the sensor GPIO write added | every stream OK; 3 and 2 starts recovered through the retry |
+| same, `devctl suspend amdisp0` and `devctl resume amdisp0` during a 300-frame stream | stream stops and restarts, 300 of 300 frames |
+| same, `kldunload amdisp` during a stream, then reload | clean detach, the reader gets `EINVAL`; next stream 29.8 fps |
+| real suspend-to-idle while streaming | untested |
+| amdgpu detach while streaming | untested |
 | IR camera (HM1092) | untested, no driver on any system |
