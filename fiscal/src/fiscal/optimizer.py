@@ -93,6 +93,14 @@ class HypForet(Strict):
     risque: RisqueNom = "eleve"  # fire, storm, pests: the asset can lose most of its value
 
 
+class HypTravauxForet(Strict):
+    """DEFI forêt works on a forest already held (directly or through groupement parts)."""
+
+    valeur_recuperee: Rate = ZERO  # share of the spend found in the forest's value at the end of the lock-in
+    blocage_ans: int = Field(ge=8)  # forest kept to 31.12 of the 8th year after the works
+    risque: RisqueNom = "eleve"
+
+
 class HypJeanbrun(Strict):
     """One Jeanbrun dwelling bought this year, all or nothing: the budget pays the apport.
 
@@ -130,6 +138,7 @@ class Leviers(Strict):
     sofica: HypSofica | None = None
     defi_foret: HypForet | None = None  # groupement forestier parts
     defi_foret_sef: HypForet | None = None  # société d'épargne forestière parts (60 % base)
+    defi_foret_travaux: HypTravauxForet | None = None  # needs a forest already held
     jeanbrun: HypJeanbrun | None = None
     girardin_industriel: HypGirardin | None = None
 
@@ -332,6 +341,41 @@ class Foret(Lever):
 
 
 @dataclass(frozen=True)
+class TravauxForet(Lever):
+    """Books the step as this year's works (7UP), within the cap left by carried-forward works.
+
+    Works above the cap carry forward 4 years, but this lever prices one year only,
+    so it stops at the cap rather than buying credits for later years.
+    """
+
+    hyp: HypTravauxForet
+
+    def headroom(self, f, r):
+        rule = r.dispositifs.get("defi_foret")
+        if rule is None:
+            return ZERO
+        p = rule.params
+        cap = p["plafond_travaux_couple"] if f.couple else p["plafond_travaux"]
+        cur = Foret._current(f)
+        if cur is None:
+            return cap
+        live = sum((rp.montant for rp in cur.reports if f.annee_revenus - rp.annee
+                    <= (p["report_ans_sinistre"] if rp.sinistre else p["report_ans"])), ZERO)
+        return max(ZERO, cap - live - cur.travaux - cur.travaux_sinistre)
+
+    def apply(self, f, amount):
+        cur = Foret._current(f)
+        others = [a for a in f.avantages if a.dispositif != "defi_foret"]
+        new = DefiForet(travaux=amount) if cur is None else cur.model_copy(update={"travaux": cur.travaux + amount})
+        return f.model_copy(update={"avantages": [*others, new]})
+
+    def npv(self, amount, saving, h, r):
+        d = h.taux_actualisation
+        return (-amount + _disc(saving, h.delai_economie_ans, d)
+                + _disc(amount * self.hyp.valeur_recuperee, self.hyp.blocage_ans, d))
+
+
+@dataclass(frozen=True)
 class Jeanbrun(Lever):
     """Adds one dwelling (rents, charges, depreciation) to the réel fonciers."""
 
@@ -406,6 +450,9 @@ def build_levers(h: Hypotheses) -> list[Lever]:
         hyp = getattr(lv, key)
         if hyp:
             out.append(Foret(key, _risque(hyp.risque), hyp.blocage_ans, hyp, champ))
+    if lv.defi_foret_travaux:
+        t = lv.defi_foret_travaux
+        out.append(TravauxForet("defi_foret_travaux", _risque(t.risque), t.blocage_ans, t))
     if lv.jeanbrun:
         out.append(Jeanbrun("jeanbrun", _risque(lv.jeanbrun.risque), lv.jeanbrun.blocage_ans, lv.jeanbrun))
     if lv.girardin_industriel:

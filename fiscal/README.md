@@ -67,7 +67,7 @@ wrong column of the right line passes), so extracts stay proposals for review.
 (amount, exact tax saving) into an NPV per lever from the user's assumptions
 (PER = deferral taxed at exit, FCPI/FIP/PME = locked risky capital, SOFICA =
 partial capital return, DEFI forêt = groupement forestier or SEF parts locked
-8+ years, Jeanbrun = one leveraged dwelling, all or nothing, whose first-year
+8+ years, or works on a forest already held, Jeanbrun = one leveraged dwelling, all or nothing, whose first-year
 saving is assumed to recur over the 9-year lease, Girardin = cash that never
 comes back). Greedy by
 marginal NPV per euro, re-evaluated after each step; PFU vs barème and
@@ -94,5 +94,5 @@ Feeding verified extracts into a foyer file (manual for now); OCR for scans; sys
 and veuf réductions complémentaires; dependants' own income; PER plafond
 computation (taken from the avis); income-tax-exempt items of the RFR; foreign
 income; carry-forwards other than dons, DEFI forêt works, déficit foncier and
-déficit global; DEFI forêt works and insurance as optimizer levers; Jeanbrun
+déficit global; DEFI forêt insurance as an optimizer lever; Jeanbrun
 first-year prorata, acquisition window, lease reprise and plus-value add-back.

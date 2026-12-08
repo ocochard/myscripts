@@ -118,6 +118,19 @@ def test_defi_foret_gf_and_sef_share_the_cap():
     assert alloc(p) == {"defi_foret": 6000}  # 0.25 €/€ beats 0.15 €/€, then no headroom left
 
 
+def test_defi_foret_works_stop_at_cap_left_by_reports():
+    # 25 % credit, the whole spend found in the forest after 8 years: NPV/€ = 0.032.
+    # Cap 6000 minus 2000 still carried from 2097 => 4000 of new works.
+    h = hyp(leviers={"defi_foret_travaux": {"blocage_ans": 8, "valeur_recuperee": "1"}}, risque_max="eleve")
+    f = single(100000, avantages=[{"dispositif": "defi_foret", "reports": [{"annee": 2097, "montant": 2000}]}])
+    p = optimize(f, h, RULES)
+    assert alloc(p) == {"defi_foret_travaux": 4000}
+    assert p.economie_totale == 1000  # the carried 2000 was already credited in the base
+    # Nothing recovered: -1 + 0.25/1.03 < 0
+    h = hyp(leviers={"defi_foret_travaux": {"blocage_ans": 8}}, risque_max="eleve")
+    assert alloc(optimize(single(100000), h, RULES)) == {}
+
+
 def test_closed_fcpi_dropped_jei_kept():
     fonds = {"blocage_ans": 5, "risque": "tres_eleve"}
     h = hyp(leviers={"fcpi": fonds, "fcpi_jei": fonds}, risque_max="tres_eleve", date_versement="2099-03-01")

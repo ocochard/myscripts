@@ -37,6 +37,10 @@ leviers:
     decote_sortie: 0.05
     blocage_ans: 9
     risque: eleve
+  defi_foret_travaux:        # works on a forest you already hold (25 %, own cap, excess carried 4 years)
+    valeur_recuperee: 0.8    # share of the spend found in the forest's value after the lock-in
+    blocage_ans: 9           # forest kept to 31.12 of the 8th year after the works
+    risque: eleve
   jeanbrun:                  # one dwelling, all or nothing: the budget pays the apport
     etat: neuf               # neuf | ancien (works >= 30 % of the price)
     secteur: intermediaire   # intermediaire | social | tres_social
