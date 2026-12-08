@@ -17,6 +17,11 @@ leviers:
     frais: 0.035
     blocage_ans: 7
     risque: tres_eleve
+  fcpi_jei:                  # FCPI invested in young innovative companies: 30 %, outside the 10 000 cap
+    rendement: 0.0
+    frais: 0.035
+    blocage_ans: 6           # parts held to 31.12 of the 5th year after subscription
+    risque: tres_eleve
   sofica:
     valeur_rachat: 0.85
     blocage_ans: 8

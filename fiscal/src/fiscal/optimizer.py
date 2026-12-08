@@ -22,6 +22,7 @@ Risk class and lock-in are hard filters, not weights.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from enum import IntEnum
 from typing import Literal
@@ -98,6 +99,7 @@ class HypGirardin(Strict):
 class Leviers(Strict):
     per: HypPER | None = None
     fcpi: HypFonds | None = None
+    fcpi_jei: HypFonds | None = None  # FCPI invested in JEI (or direct JEI): 30 %, outside the niche cap
     fip_corse_outremer: HypFonds | None = None
     pme_ir: HypFonds | None = None
     sofica: HypSofica | None = None
@@ -115,6 +117,7 @@ class Hypotheses(Strict):
     pas: Money = Decimal(250)
     delai_economie_ans: Decimal = ONE  # tax saving arrives with the N+1 balance
     tester_option_bareme: bool = True
+    date_versement: date = Field(default_factory=date.today)  # levers closed before it are dropped
     leviers: Leviers
 
 
@@ -321,7 +324,7 @@ def build_levers(h: Hypotheses) -> list[Lever]:
     out: list[Lever] = []
     if lv.per:
         out.append(PER("per", _risque(lv.per.risque), lv.per.annees_avant_retraite, lv.per))
-    for key in ("fcpi", "fip_corse_outremer", "pme_ir"):
+    for key in ("fcpi", "fcpi_jei", "fip_corse_outremer", "pme_ir"):
         hyp = getattr(lv, key)
         if hyp:
             out.append(Fonds(key, _risque(hyp.risque), hyp.blocage_ans, hyp.tranche_majoree, hyp))
@@ -425,7 +428,10 @@ def optimize(f: FoyerFiscal, h: Hypotheses, r: RuleSet) -> Plan:
     warnings = list(compute(f, r).warnings)
     levers, ecartes = [], []
     for lv in build_levers(h):
-        if lv.risque > _risque(h.risque_max):
+        rule = r.dispositifs.get(lv.key)
+        if rule and rule.fin_versements and h.date_versement > rule.fin_versements:
+            ecartes.append(Ecarte(levier=lv.key, raison=f"versements closed after {rule.fin_versements}"))
+        elif lv.risque > _risque(h.risque_max):
             ecartes.append(Ecarte(levier=lv.key, raison=f"risque {lv.risque.name.lower()} > {h.risque_max}"))
         elif lv.blocage > h.blocage_max_ans:
             ecartes.append(Ecarte(levier=lv.key, raison=f"blocage {lv.blocage} ans > {h.blocage_max_ans}"))

@@ -57,6 +57,10 @@ dispositifs:
               plafond_max_premiere_annee: 18000, plafond_invalidite: 20000}}
   garde_enfant: {nature: credit, bucket: global, ordre: 0, case: 7GA, source: test, status: verified, taux: 0.50, plafond: 3500}
   pme_ir: {nature: reduction, bucket: global, ordre: 20, case: 7CF, source: test, status: verified, taux: 0.18, plafond: 50000, plafond_couple: 100000}
+  fcpi_jei: {nature: reduction, bucket: hors_plafond, ordre: 23, case: 7CR, source: test, status: verified, taux: 0.30,
+             plafond: 75000, plafond_couple: 150000, params: {plafond_reduction_pluriannuel: 50000}}
+  fcpi: {nature: reduction, bucket: global, ordre: 21, case: 7GQ, source: test, status: verified, taux: 0.18,
+         plafond: 12000, plafond_couple: 24000, fin_versements: 2099-02-20}
   sofica: {nature: reduction, bucket: majore, ordre: 30, case: 7FN, source: test, status: verified, taux: 0.30, plafond: 18000, params: {plafond_pct_rng: 0.25}}
   pinel: {nature: reduction, bucket: global, ordre: 40, case: 7QI, source: test, status: verified}
   girardin_industriel: {nature: reduction, bucket: majore, quote_part_plafond: 0.44, ordre: 50, case: 7KH, source: test, status: verified}

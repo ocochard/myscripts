@@ -106,6 +106,17 @@ def test_defi_foret_guards():
         single(50000, avantages=[{"dispositif": "defi_foret", "assurance": 100}])
 
 
+
+def test_fcpi_jei_multi_year_cap_outside_niches():
+    f = single(200000, avantages=[{"dispositif": "fcpi_jei", "montant": 100000, "reductions_anterieures": 40000}])
+    r = compute(f, RULES)
+    # 30 % of min(100000, 75000) = 22500, cut to 50000 - 40000 by the 2024-2028 cap; not in the 10 000 cap
+    assert (r.reductions, r.reprise_niches) == (10000, 0)
+    with pytest.raises(UnsupportedCase):
+        compute(single(50000, avantages=[{"dispositif": "pme_ir", "montant": 1000,
+                                          "reductions_anterieures": 1}]), RULES)
+
+
 def test_pfu_vs_bareme():
     pfu = compute(single(40000, capitaux={"dividendes": 10000}), RULES)
     bar = compute(single(40000, capitaux={"dividendes": 10000, "option_bareme": True}), RULES)

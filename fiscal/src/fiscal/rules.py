@@ -6,6 +6,7 @@ that was never checked against a primary text is visible as such.
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
@@ -149,6 +150,7 @@ class Dispositif(Strict):
     plafond: Money | None = None
     plafond_couple: Money | None = None
     params: dict[str, Decimal] = Field(default_factory=dict)
+    fin_versements: date | None = None  # last payment date that still qualifies
 
 
 class Niches(Section):

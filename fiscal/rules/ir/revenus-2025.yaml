@@ -197,6 +197,17 @@ dispositifs:
     plafond: 12000
     plafond_couple: 24000
     params: {taux_majore: 0.25}
+  fcpi_jei:
+    nature: reduction
+    bucket: hors_plafond
+    ordre: 23
+    case: 7CR
+    source: "CGI 199 terdecies-0 A bis; BROCH p.291 (direct JEI/JEU/JEIC or FCPI-JEI from 28.9.2025); BOI-IR-RICI-110-10-20 (27/08/2026); excluded from 200-0 A: BOI-IR-LIQ-20-20-10-10 §100"
+    status: verified
+    taux: 0.30
+    plafond: 75000
+    plafond_couple: 150000
+    params: {plafond_reduction_pluriannuel: 50000}  # réduction over 2024-2028, shared with JEIR
   fip_corse_outremer:
     nature: reduction
     bucket: global

@@ -4,6 +4,7 @@
 #   - PS on produits de placement at 18.6 % from 1.1.2026 (LFSS 2026 art. 12): rcm rate already 0.186.
 #   - PER: no deduction for payments at age 70+ (LF 2026 art. 9), unused ceilings
 #     carried 5 years (LF 2026 art. 10): not used by the engine (plafond is an input).
+#   - FCPI: réduction repealed for subscriptions from 21.2.2026 (LF 2026 art. 22); FCPI-JEI kept.
 # Replace this file with sourced values once LF 2027 and the IR 2027 brochure are out.
 annee_revenus: 2026
 loi_de_finances: "provisional: 2025 values pending LF 2027"
@@ -192,12 +193,24 @@ dispositifs:
     bucket: global
     ordre: 21
     case: "7GQ"
-    source: "CGI 199 terdecies-0 A VI; BROCH p.56 (18 % to 27.9.2025, 25 % from 28.9.2025)"
-    status: unverified
+    source: "CGI 199 terdecies-0 A VI, repealed for subscriptions from 21.2.2026 (LF 2026 art. 22); 25 % from 28.9.2025 to 20.2.2026: BOI-IR-RICI-100-10 (27/08/2026)"
+    status: verified
     taux: 0.18
     plafond: 12000
     plafond_couple: 24000
     params: {taux_majore: 0.25}
+    fin_versements: 2026-02-20
+  fcpi_jei:
+    nature: reduction
+    bucket: hors_plafond
+    ordre: 23
+    case: 7CR
+    source: "CGI 199 terdecies-0 A bis; BROCH 2026 p.291; BOI-IR-RICI-110-10-20 (27/08/2026); excluded from 200-0 A: BOI-IR-LIQ-20-20-10-10 §100"
+    status: verified
+    taux: 0.30
+    plafond: 75000
+    plafond_couple: 150000
+    params: {plafond_reduction_pluriannuel: 50000}  # réduction over 2024-2028, shared with JEIR
   fip_corse_outremer:
     nature: reduction
     bucket: global

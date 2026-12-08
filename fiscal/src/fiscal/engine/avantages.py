@@ -158,6 +158,14 @@ def theoriques(f: FoyerFiscal, rni: Decimal, rng: Decimal, r: RuleSet,
                 base = min(a.montant, plafond - majore)
                 montant += base * d.taux
                 notes["base"] = base
+                if "plafond_reduction_pluriannuel" in d.params:
+                    # JEI: total réduction capped over 2024-2028, shared with JEIR (CGI 199 terdecies-0 A bis).
+                    reste = clamp0(d.params["plafond_reduction_pluriannuel"] - a.reductions_anterieures)
+                    if montant > reste:
+                        t.warn(f"{key}: réduction limited to {reste} by the multi-year cap")
+                        montant = reste
+                elif a.reductions_anterieures:
+                    raise UnsupportedCase(f"{key}: reductions_anterieures has no multi-year cap rule")
             case DefiForet():
                 montant, reports_foret, notes = _defi_foret(a, f.couple, f.annee_revenus, d, t)
             case ReductionDirecte():

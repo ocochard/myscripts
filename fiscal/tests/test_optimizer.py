@@ -116,3 +116,11 @@ def test_defi_foret_gf_and_sef_share_the_cap():
     h = hyp(leviers={"defi_foret": same, "defi_foret_sef": same}, risque_max="eleve")
     p = optimize(single(100000), h, RULES)
     assert alloc(p) == {"defi_foret": 6000}  # 0.25 €/€ beats 0.15 €/€, then no headroom left
+
+
+def test_closed_fcpi_dropped_jei_kept():
+    fonds = {"blocage_ans": 5, "risque": "tres_eleve"}
+    h = hyp(leviers={"fcpi": fonds, "fcpi_jei": fonds}, risque_max="tres_eleve", date_versement="2099-03-01")
+    p = optimize(single(100000), h, RULES)
+    assert [(e.levier, e.raison) for e in p.ecartes] == [("fcpi", "versements closed after 2099-02-20")]
+    assert "fcpi_jei" in alloc(p)

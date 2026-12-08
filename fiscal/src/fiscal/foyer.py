@@ -127,9 +127,10 @@ class Scolarite(Strict):
 
 
 class Souscription(Strict):
-    dispositif: Literal["pme_ir", "fcpi", "fip", "fip_corse_outremer", "sofica"]
-    montant: Money = Decimal(0)  # at the base rate
+    dispositif: Literal["pme_ir", "fcpi", "fcpi_jei", "fip", "fip_corse_outremer", "sofica"]
+    montant: Money = Decimal(0)  # at the base rate; fcpi_jei: 7CR (JEI/JEU/JEIC directly or via FCPI)
     montant_taux_majore: Money = Decimal(0)  # e.g. FCPI paid from 28.9.2025 (25 %); rule param taux_majore
+    reductions_anterieures: Money = Decimal(0)  # fcpi_jei: JEI/JEIR réductions obtained since 1.1.2024
 
 
 class ReportTravauxForet(Strict):
