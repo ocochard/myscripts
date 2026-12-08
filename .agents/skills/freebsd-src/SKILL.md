@@ -38,6 +38,15 @@ The code:
    by measurement: the distribution in normal use, plus the longest
    legitimate case derived from the code, and the margin chosen. No round
    number without that basis.
+10. A new struct field, SUBDIR or sys/conf/files entry, or table row goes
+    into the existing group of the same kind: fields with the fields of
+    the same type and role, entries in the block that already has the
+    same condition. Grep the file for that condition before adding a
+    block; extend it, never add a parallel one. Back every claim about
+    struct size or padding with a measurement (a sizeof test or
+    ctfdump), not by reading the layout. (PR 127: christos asked to
+    move a uint8_t flag out of the ints and to merge a second identical
+    amd64 block; the padding claim in the hand-off was false.)
 
 ## Testing and hand-off
 
@@ -53,6 +62,15 @@ The code:
    refs/pull/N/head and range-diff it against the tested commit before
    saying anything else about the PR. (PR 131: two pushes carried
    something other than the tested commit.)
+   A range-diff `=` proves only that the commit did not change, not that
+   it still makes sense on the new main. After every rebase, let `ob`
+   and `nb` be the merge-bases of the old and the new branch with
+   freebsd/main, run
+   `git diff $ob $nb -- $(git diff --name-only --diff-filter=M $ob <old-tip>)`
+   and re-read each hunk in those files against what main changed.
+   (PR 127: d7deefe79cb5 made the cmi block amd64 only; the rebase was
+   clean, the build passed, and the separate cs35l54 amd64 block became
+   a duplicate.)
 3. Keep the PR branch correct yourself, never as a manual step for the
    user. If `git branch -f <pr-branch> <hash>` fails because the branch is
    checked out in the user's tree, update it there (`git reset --hard

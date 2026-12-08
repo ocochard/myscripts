@@ -74,3 +74,9 @@ changed function before writing the report.
 7. Write the report from the code, not from a summary of the intended
    design. When a brief lists areas to examine, treat the list as a
    minimum, not as the scope.
+8. For each added struct field, build conditional or table entry, read
+   the whole enclosing struct or block. Report a condition that
+   duplicates an existing one and a field placed outside its type group.
+   Reviewers catch these first. (Missed: a second identical amd64 block
+   in sys/modules/sound/driver/Makefile and a uint8_t flag among the
+   ints of struct hdaa_audio_as, both found by christos on PR 127.)
