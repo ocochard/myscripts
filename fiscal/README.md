@@ -66,8 +66,8 @@ wrong column of the right line passes), so extracts stay proposals for review.
 `optimizer.py` prices every candidate step with `engine.compute`, then turns
 (amount, exact tax saving) into an NPV per lever from the user's assumptions
 (PER = deferral taxed at exit, FCPI/FIP/PME = locked risky capital, SOFICA =
-partial capital return, DEFI forêt = groupement forestier parts locked 8+
-years, Girardin = cash that never comes back). Greedy by
+partial capital return, DEFI forêt = groupement forestier or SEF parts locked
+8+ years, Girardin = cash that never comes back). Greedy by
 marginal NPV per euro, re-evaluated after each step; PFU vs barème is
 enumerated; risk and lock-in are hard filters. Payments made now count for the
 *current* income year: `rules/ir/revenus-2026.yaml` is provisional (2025 values,

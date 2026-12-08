@@ -101,3 +101,18 @@ def test_defi_foret_filtered_by_lockin():
     h = hyp(leviers={"defi_foret": {"blocage_ans": 9}}, risque_max="eleve", blocage_max_ans=8)
     p = optimize(single(100000), h, RULES)
     assert [e.levier for e in p.ecartes] == ["defi_foret"]
+
+
+def test_defi_foret_sef_counts_60_percent():
+    # 0.15 credit per € of price; a 3 % return offsets the discounting. Cap 6000 base = 10000 of price.
+    h = hyp(leviers={"defi_foret_sef": {"blocage_ans": 8, "rendement": "0.03"}}, risque_max="eleve")
+    p = optimize(single(100000), h, RULES)
+    assert alloc(p) == {"defi_foret_sef": 10000}
+    assert p.economie_totale == 1500
+
+
+def test_defi_foret_gf_and_sef_share_the_cap():
+    same = {"blocage_ans": 8, "rendement": "0.03"}
+    h = hyp(leviers={"defi_foret": same, "defi_foret_sef": same}, risque_max="eleve")
+    p = optimize(single(100000), h, RULES)
+    assert alloc(p) == {"defi_foret": 6000}  # 0.25 €/€ beats 0.15 €/€, then no headroom left

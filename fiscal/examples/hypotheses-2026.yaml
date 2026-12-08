@@ -26,5 +26,11 @@ leviers:
     decote_sortie: 0.05      # secondary market for the parts is thin
     blocage_ans: 9           # held to 31.12 of the 8th year after purchase
     risque: eleve
+  defi_foret_sef:            # société d'épargne forestière parts: credit on 60 % of the price
+    rendement: 0.01
+    frais_entree: 0.08
+    decote_sortie: 0.05
+    blocage_ans: 9
+    risque: eleve
   girardin_industriel:
     taux_reduction: 1.12

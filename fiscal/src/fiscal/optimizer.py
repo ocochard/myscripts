@@ -81,7 +81,7 @@ class HypSofica(Strict):
 
 
 class HypForet(Strict):
-    """DEFI forêt: groupement forestier parts, held to 31.12 of the 8th year after purchase."""
+    """DEFI forêt: groupement forestier or SEF parts, held to 31.12 of the 8th year after purchase."""
 
     rendement: Decimal = ZERO  # yearly return net of management fees and exit tax
     frais_entree: Rate = ZERO  # subscription fees, lost on day one
@@ -101,7 +101,8 @@ class Leviers(Strict):
     fip_corse_outremer: HypFonds | None = None
     pme_ir: HypFonds | None = None
     sofica: HypSofica | None = None
-    defi_foret: HypForet | None = None
+    defi_foret: HypForet | None = None  # groupement forestier parts
+    defi_foret_sef: HypForet | None = None  # société d'épargne forestière parts (60 % base)
     girardin_industriel: HypGirardin | None = None
 
 
@@ -258,9 +259,10 @@ class Sofica(SouscriptionLever):
 
 @dataclass(frozen=True)
 class Foret(Lever):
-    """Books the step as groupement forestier parts (7UN), sharing the cap with insurance."""
+    """Books the step as forest parts (7UN), sharing the cap with insurance and the other kind of parts."""
 
     hyp: HypForet
+    champ: str  # DefiForet field: "acquisition" (groupement forestier) or "parts_sef"
 
     @staticmethod
     def _current(f: FoyerFiscal) -> DefiForet | None:
@@ -273,19 +275,19 @@ class Foret(Lever):
         cap = rule.plafond_couple if f.couple and rule.plafond_couple else rule.plafond
         if cap is None:
             return None
-        cur = self._current(f)
-        if cur is None:
-            return cap
         p = rule.params
-        used = (cur.acquisition + cur.parts_sef * p["quote_part_sef"]
-                + min(cur.assurance, cur.hectares_assures * p["assurance_par_hectare"]))
-        return max(ZERO, cap - used)
+        cur = self._current(f)
+        used = ZERO if cur is None else (
+            cur.acquisition + cur.parts_sef * p["quote_part_sef"]
+            + min(cur.assurance, cur.hectares_assures * p["assurance_par_hectare"]))
+        rest = max(ZERO, cap - used)  # in base euros; SEF parts count for 60 % of their price
+        return rest / p["quote_part_sef"] if self.champ == "parts_sef" else rest
 
     def apply(self, f, amount):
         cur = self._current(f)
         others = [a for a in f.avantages if a.dispositif != "defi_foret"]
-        new = (DefiForet(acquisition=amount) if cur is None
-               else cur.model_copy(update={"acquisition": cur.acquisition + amount}))
+        new = (DefiForet(**{self.champ: amount}) if cur is None
+               else cur.model_copy(update={self.champ: getattr(cur, self.champ) + amount}))
         return f.model_copy(update={"avantages": [*others, new]})
 
     def npv(self, amount, saving, h, r):
@@ -325,8 +327,10 @@ def build_levers(h: Hypotheses) -> list[Lever]:
             out.append(Fonds(key, _risque(hyp.risque), hyp.blocage_ans, hyp.tranche_majoree, hyp))
     if lv.sofica:
         out.append(Sofica("sofica", _risque(lv.sofica.risque), lv.sofica.blocage_ans, False, lv.sofica))
-    if lv.defi_foret:
-        out.append(Foret("defi_foret", _risque(lv.defi_foret.risque), lv.defi_foret.blocage_ans, lv.defi_foret))
+    for key, champ in (("defi_foret", "acquisition"), ("defi_foret_sef", "parts_sef")):
+        hyp = getattr(lv, key)
+        if hyp:
+            out.append(Foret(key, _risque(hyp.risque), hyp.blocage_ans, hyp, champ))
     if lv.girardin_industriel:
         out.append(Girardin("girardin_industriel", _risque(lv.girardin_industriel.risque), 0,
                             lv.girardin_industriel))
