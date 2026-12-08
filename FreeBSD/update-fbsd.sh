@@ -1,7 +1,7 @@
 #!/bin/sh
 # Update FreeBSD and ports, then install new environment using ZFS BE
 # To cleanup old BE:
-# bectl list | grep -v 'NR\|default\|BE' | cut -d ' ' -f 1 | xargs -L1 sudo bectl destroy -o
+# bectl list -H | awk '$2 == "-" {print $1}' | xargs -L1 sudo bectl destroy -o
 
 set -eu
 
