@@ -117,6 +117,36 @@ def test_fcpi_jei_multi_year_cap_outside_niches():
                                           "reductions_anterieures": 1}]), RULES)
 
 
+
+def test_fonciers_detail_split_interest():
+    # déficit 7000: 2000 from interest above rents (fonciers only), 5000 on the revenu global
+    f = single(40000, fonciers={"regime": "reel_detail", "recettes": 10000, "interets": 12000,
+                                "autres_charges": 5000})
+    r = compute(f, RULES)
+    assert (r.rni, r.reports.deficit_foncier) == (36000 - 5000, 2000)
+
+
+def test_jeanbrun_depreciation_and_caps():
+    neuf = {"etat": "neuf", "secteur": "intermediaire", "prix": 250000, "loyers": 9000}
+    # 250000 * 0.8 * 3.5 % = 7000 under the 8000 cap: déficit 9000 - 2000 - 7000 = 0 => résultat 0
+    r = compute(single(40000, fonciers={"regime": "reel_detail", "recettes": 9000, "autres_charges": 2000,
+                                        "jeanbrun": [neuf]}), RULES)
+    assert r.rni == 36000
+    # Two dwellings: 7000 + 4400 (ancien social: 5600 capped by the 4400 of base left)
+    ancien = {"etat": "ancien", "secteur": "social", "prix": 200000, "loyers": 8000,
+              "amortissements_anterieurs": 155600}  # base 160000: 4400 left
+    r = compute(single(40000, fonciers={"regime": "reel_detail", "recettes": 17000,
+                                        "jeanbrun": [neuf, ancien]}), RULES)
+    # rents 9000 intermediate vs 8000 social: < 50 % social => 8000 cap; résultat 17000 - 8000
+    assert r.rni == 36000 + 9000
+    assert any("above the 8000 yearly cap" in w for w in r.warnings)
+    # Social majority lifts the cap to 10000: 7000 + 4400 = 11400 -> 10000
+    ancien_major = {**ancien, "loyers": 10000}
+    r = compute(single(40000, fonciers={"regime": "reel_detail", "recettes": 19000,
+                                        "jeanbrun": [neuf, ancien_major]}), RULES)
+    assert r.rni == 36000 + 9000
+
+
 def test_pfu_vs_bareme():
     pfu = compute(single(40000, capitaux={"dividendes": 10000}), RULES)
     bar = compute(single(40000, capitaux={"dividendes": 10000, "option_bareme": True}), RULES)

@@ -86,6 +86,20 @@ deficit_foncier:
   plafond_global: 10700
   plafond_renovation_energetique: 21400
 
+jeanbrun:
+  # Not yet commented in BOFiP (checked 2026-12-08). Secondary sources: notaires.fr (26/06/2026),
+  # compta-online (09/10/2026). Social-tier rates only in compta-online; the 10 000 / 12 000 caps are
+  # read as a majoration when >= 50 % of the Jeanbrun rents are (très) social. Not modelled: first-year
+  # prorata, acquisition window (21 or 22.2.2026 to 31.12.2028), 9-year lease reprise, plus-value add-back.
+  source: "CGI 31-I-1° i, j (LF 2026 art. 47); notaires.fr; compta-online.com ao8460"
+  status: press
+  part_terrain: 0.20
+  taux: {neuf_intermediaire: 0.035, neuf_social: 0.045, neuf_tres_social: 0.055,
+         ancien_intermediaire: 0.03, ancien_social: 0.035, ancien_tres_social: 0.04}
+  plafond: 8000
+  plafond_social: 10000
+  plafond_tres_social: 12000
+
 prelevements_sociaux:
   source: "CSS L136-6, L136-8 (LFSS 2026 art. 12); BROCH p.45, p.61-62"
   status: unverified

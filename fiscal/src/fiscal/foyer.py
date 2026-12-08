@@ -81,7 +81,29 @@ class FonciersReel(Strict):
     renovation_energetique: bool = False  # doubled 4BC cap
 
 
-Fonciers = Annotated[FonciersMicro | FonciersReel, Field(discriminator="regime")]
+class LogementJeanbrun(Strict):
+    """A dwelling under the Jeanbrun depreciation (option on the 2044, 9-year lease)."""
+
+    etat: Literal["neuf", "ancien"]  # ancien: works >= 30 % of the price
+    secteur: Literal["intermediaire", "social", "tres_social"]
+    prix: Money  # price net of fees; ancien: + works included in the base
+    loyers: Money  # gross rents of the year, for the raised cap test
+    amortissements_anterieurs: Money = Decimal(0)  # already deducted (total capped at the base)
+
+
+class FonciersReelDetail(Strict):
+    """Réel regime from the 2044 components: the engine splits the déficit into 4BB/4BC."""
+
+    regime: Literal["reel_detail"] = "reel_detail"
+    recettes: Money  # gross rents (2044 l.215)
+    interets: Money = Decimal(0)  # loan interest (2044 l.250): its déficit only offsets fonciers
+    autres_charges: Money = Decimal(0)  # every other deductible charge
+    deficits_anterieurs: Money = Decimal(0)  # 4BD
+    renovation_energetique: bool = False  # doubled 4BC cap
+    jeanbrun: list[LogementJeanbrun] = Field(default_factory=list)
+
+
+Fonciers = Annotated[FonciersMicro | FonciersReel | FonciersReelDetail, Field(discriminator="regime")]
 
 
 class ChargesDeductibles(Strict):

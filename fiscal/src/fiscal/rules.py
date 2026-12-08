@@ -110,6 +110,16 @@ class DeficitFoncier(Section):
     plafond_renovation_energetique: Money
 
 
+class Jeanbrun(Section):
+    """Rental-housing depreciation on revenus fonciers (CGI 31-I-1° i, j; LF 2026 art. 47)."""
+
+    part_terrain: Rate  # flat land share excluded from the base
+    taux: dict[str, Rate]  # "<neuf|ancien>_<intermediaire|social|tres_social>"
+    plafond: Money  # yearly deduction per foyer, all dwellings
+    plafond_social: Money  # >= 50 % of their rents from social or très social leases
+    plafond_tres_social: Money  # >= 50 % of their rents from très social leases
+
+
 class PrelevementsSociaux(Section):
     taux: dict[str, Rate]  # by income nature: fonciers, plus_values, bic_non_pro, ...
     csg_deductible: dict[str, Rate]
@@ -176,6 +186,7 @@ class RuleSet(Strict):
     capitaux: Capitaux
     micro: Micro
     deficit_foncier: DeficitFoncier
+    jeanbrun: Jeanbrun | None = None  # from income year 2026
     prelevements_sociaux: PrelevementsSociaux
     cehr: CEHR
     cdhr: CDHR

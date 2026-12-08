@@ -28,6 +28,9 @@ micro:
     services: {seuil: 77700, abattement: 0.50}
   bnc: {seuil: 77700, abattement: 0.34}
 deficit_foncier: {source: test, status: verified, plafond_global: 10700, plafond_renovation_energetique: 21400}
+jeanbrun: {source: test, status: verified, part_terrain: 0.20, plafond: 8000, plafond_social: 10000, plafond_tres_social: 12000,
+           taux: {neuf_intermediaire: 0.035, neuf_social: 0.045, neuf_tres_social: 0.055,
+                  ancien_intermediaire: 0.03, ancien_social: 0.035, ancien_tres_social: 0.04}}
 prelevements_sociaux:
   source: test
   status: verified

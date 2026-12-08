@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 
-from ..foyer import Declarant, FonciersMicro, FonciersReel, FoyerFiscal
+from ..foyer import Declarant, FonciersMicro, FonciersReel, FonciersReelDetail, FoyerFiscal
 from ..money import ZERO, clamp0
 from ..rules import RuleSet
 from .trace import Trace, UnsupportedCase
@@ -25,6 +25,36 @@ def _abattements_pensions(decls: list[Declarant], r: RuleSet) -> list[Decimal]:
     if total > a.maximum_foyer:  # cap is per foyer, shared pro rata
         per = [a.maximum_foyer * p / total for p in per]
     return per
+
+
+def _amortissement_jeanbrun(fr: FonciersReelDetail, r: RuleSet, t: Trace) -> Decimal:
+    if not fr.jeanbrun:
+        return ZERO
+    jb = r.jeanbrun
+    if jb is None:
+        raise UnsupportedCase(f"no Jeanbrun rule for income year {r.annee_revenus}")
+    total = ZERO
+    for lg in fr.jeanbrun:
+        key = f"{lg.etat}_{lg.secteur}"
+        if key not in jb.taux:
+            raise UnsupportedCase(f"rule jeanbrun.taux.{key} missing")
+        base = lg.prix * (1 - jb.part_terrain)
+        total += min(base * jb.taux[key], clamp0(base - lg.amortissements_anterieurs))
+    loyers = sum((lg.loyers for lg in fr.jeanbrun), ZERO)
+    social = sum((lg.loyers for lg in fr.jeanbrun if lg.secteur != "intermediaire"), ZERO)
+    tres_social = sum((lg.loyers for lg in fr.jeanbrun if lg.secteur == "tres_social"), ZERO)
+    if loyers and tres_social * 2 >= loyers:
+        plafond = jb.plafond_tres_social
+    elif loyers and social * 2 >= loyers:
+        plafond = jb.plafond_social
+    else:
+        plafond = jb.plafond
+    retenu = min(total, plafond)
+    if total > retenu:
+        t.warn(f"jeanbrun: {total - retenu} of depreciation above the {plafond} yearly cap is lost")
+    t.add("revenus.fonciers.jeanbrun", [jb.source], amortissement=total,
+          plafond=plafond, retenu=retenu)
+    return retenu
 
 
 def _micro(recettes: Decimal, taux: Decimal, seuil: Decimal, minimum: Decimal, what: str) -> Decimal:
@@ -99,6 +129,21 @@ def revenus_categoriels(f: FoyerFiscal, r: RuleSet, t: Trace) -> Categoriels:
             fonciers = clamp0(fr.resultat - fr.deficits_anterieurs)
             reporte = clamp0(fr.deficits_anterieurs - fr.resultat) + fr.deficit_imputable_fonciers
             deficit_global = fr.deficit_imputable_global
+        case FonciersReelDetail() as fr:
+            df = r.deficit_foncier
+            cap = df.plafond_renovation_energetique if fr.renovation_energetique else df.plafond_global
+            charges = fr.interets + fr.autres_charges + _amortissement_jeanbrun(fr, r, t)
+            resultat = fr.recettes - charges
+            if resultat >= 0:
+                fonciers = clamp0(resultat - fr.deficits_anterieurs)
+                reporte = clamp0(fr.deficits_anterieurs - resultat)
+            else:
+                # CGI 156-I-3°: the part due to interest offsets only future fonciers; the rest
+                # goes to the revenu global up to the cap, its excess is carried on fonciers.
+                deficit = -resultat
+                d_interets = min(deficit, clamp0(fr.interets - fr.recettes))
+                deficit_global = min(deficit - d_interets, cap)
+                reporte = fr.deficits_anterieurs + deficit - deficit_global
     if f.fonciers is not None:
         t.add("revenus.fonciers", ["CGI 32", "CGI 156-I-3°"], regime=f.fonciers.regime,
               net=fonciers, deficit_imputable_global=deficit_global, deficit_reporte=reporte)

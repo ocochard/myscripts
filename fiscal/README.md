@@ -92,4 +92,5 @@ Feeding verified extracts into a foyer file (manual for now); OCR for scans; sys
 and veuf réductions complémentaires; dependants' own income; PER plafond
 computation (taken from the avis); income-tax-exempt items of the RFR; foreign
 income; carry-forwards other than dons, DEFI forêt works, déficit foncier and
-déficit global; DEFI forêt works and insurance as optimizer levers.
+déficit global; DEFI forêt works and insurance as optimizer levers; Jeanbrun
+first-year prorata, acquisition window, lease reprise and plus-value add-back.
