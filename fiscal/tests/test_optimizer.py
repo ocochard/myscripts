@@ -131,6 +131,31 @@ def test_defi_foret_works_stop_at_cap_left_by_reports():
     assert alloc(optimize(single(100000), h, RULES)) == {}
 
 
+def test_defi_foret_insurance_per_hectare_cap():
+    # 76 % credit; the cover is worth 40 % of the premium to the user: NPV/€ = -0.6 + 0.76/1.03 > 0.
+    # 200 ha x 15 = 3000 of premiums retained.
+    h = hyp(leviers={"defi_foret_assurance": {"hectares": 200, "valeur_couverture": "0.4"}})
+    p = optimize(single(100000), h, RULES)
+    assert alloc(p) == {"defi_foret_assurance": 3000}
+    assert p.economie_totale == 2280
+    # Pure cost: -1 + 0.76/1.03 < 0
+    h = hyp(leviers={"defi_foret_assurance": {"hectares": 200}})
+    assert alloc(optimize(single(100000), h, RULES)) == {}
+
+
+def test_defi_foret_insurance_crowds_out_acquisition():
+    # Shared 6000 cap, insurance retained first: 1000 ha => cap 15000 > 6000, so 6000 of premiums
+    # leave no room for the 6000 of parts already booked; the engine prices the lost 25 %:
+    # 0.51 €/€ net. Worth 40 % of the premium that is a loss; at 60 % it pays.
+    f = single(100000, avantages=[{"dispositif": "defi_foret", "acquisition": 6000}])
+    h = hyp(leviers={"defi_foret_assurance": {"hectares": 1000, "valeur_couverture": "0.4"}})
+    assert alloc(optimize(f, h, RULES)) == {}
+    h = hyp(leviers={"defi_foret_assurance": {"hectares": 1000, "valeur_couverture": "0.6"}})
+    p = optimize(f, h, RULES)
+    a = p.allocations[0]
+    assert (a.levier, a.montant, a.economie_impot) == ("defi_foret_assurance", 6000, 6000 * D("0.51"))
+
+
 def test_closed_fcpi_dropped_jei_kept():
     fonds = {"blocage_ans": 5, "risque": "tres_eleve"}
     h = hyp(leviers={"fcpi": fonds, "fcpi_jei": fonds}, risque_max="tres_eleve", date_versement="2099-03-01")

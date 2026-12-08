@@ -101,6 +101,14 @@ class HypTravauxForet(Strict):
     risque: RisqueNom = "eleve"
 
 
+class HypAssuranceForet(Strict):
+    """DEFI forêt storm/fire insurance premiums (7UL) on a forest already held."""
+
+    hectares: Decimal = Field(gt=0)  # insured hectares: the premium base is capped per hectare
+    valeur_couverture: Rate = ZERO  # what the cover is worth to you per euro of premium (0 = pure cost)
+    risque: RisqueNom = "faible"
+
+
 class HypJeanbrun(Strict):
     """One Jeanbrun dwelling bought this year, all or nothing: the budget pays the apport.
 
@@ -139,6 +147,7 @@ class Leviers(Strict):
     defi_foret: HypForet | None = None  # groupement forestier parts
     defi_foret_sef: HypForet | None = None  # société d'épargne forestière parts (60 % base)
     defi_foret_travaux: HypTravauxForet | None = None  # needs a forest already held
+    defi_foret_assurance: HypAssuranceForet | None = None  # needs a forest already held
     jeanbrun: HypJeanbrun | None = None
     girardin_industriel: HypGirardin | None = None
 
@@ -376,6 +385,39 @@ class TravauxForet(Lever):
 
 
 @dataclass(frozen=True)
+class AssuranceForet(Lever):
+    """Books the step as insurance premiums (7UL): 76 % credit, per-hectare cap, retained
+    before acquisitions in their shared cap (the engine prices any acquisition it crowds out)."""
+
+    hyp: HypAssuranceForet
+
+    def _hectares(self, cur: DefiForet | None) -> Decimal:
+        return cur.hectares_assures if cur and cur.hectares_assures else self.hyp.hectares
+
+    def headroom(self, f, r):
+        rule = r.dispositifs.get("defi_foret")
+        if rule is None:
+            return ZERO
+        cap = rule.plafond_couple if f.couple and rule.plafond_couple else rule.plafond
+        cur = Foret._current(f)
+        deja = cur.assurance if cur else ZERO
+        par_ha = self._hectares(cur) * rule.params["assurance_par_hectare"]
+        return max(ZERO, min(par_ha, cap if cap is not None else par_ha) - deja)
+
+    def apply(self, f, amount):
+        cur = Foret._current(f)
+        others = [a for a in f.avantages if a.dispositif != "defi_foret"]
+        new = (DefiForet(assurance=amount, hectares_assures=self.hyp.hectares) if cur is None
+               else cur.model_copy(update={"assurance": cur.assurance + amount,
+                                           "hectares_assures": self._hectares(cur)}))
+        return f.model_copy(update={"avantages": [*others, new]})
+
+    def npv(self, amount, saving, h, r):
+        return -amount * (ONE - self.hyp.valeur_couverture) + _disc(saving, h.delai_economie_ans,
+                                                                    h.taux_actualisation)
+
+
+@dataclass(frozen=True)
 class Jeanbrun(Lever):
     """Adds one dwelling (rents, charges, depreciation) to the réel fonciers."""
 
@@ -453,6 +495,9 @@ def build_levers(h: Hypotheses) -> list[Lever]:
     if lv.defi_foret_travaux:
         t = lv.defi_foret_travaux
         out.append(TravauxForet("defi_foret_travaux", _risque(t.risque), t.blocage_ans, t))
+    if lv.defi_foret_assurance:
+        a = lv.defi_foret_assurance
+        out.append(AssuranceForet("defi_foret_assurance", _risque(a.risque), 0, a))
     if lv.jeanbrun:
         out.append(Jeanbrun("jeanbrun", _risque(lv.jeanbrun.risque), lv.jeanbrun.blocage_ans, lv.jeanbrun))
     if lv.girardin_industriel:

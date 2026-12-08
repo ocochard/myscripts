@@ -41,6 +41,9 @@ leviers:
     valeur_recuperee: 0.8    # share of the spend found in the forest's value after the lock-in
     blocage_ans: 9           # forest kept to 31.12 of the 8th year after the works
     risque: eleve
+  defi_foret_assurance:      # storm/fire premiums on a forest you hold: 76 %, shares the acquisition cap
+    hectares: 20             # premium base capped per insured hectare
+    valeur_couverture: 0.3   # what the cover is worth to you per euro of premium
   jeanbrun:                  # one dwelling, all or nothing: the budget pays the apport
     etat: neuf               # neuf | ancien (works >= 30 % of the price)
     secteur: intermediaire   # intermediaire | social | tres_social
