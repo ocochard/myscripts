@@ -8,7 +8,8 @@ Each lever turns (amount, exact tax saving) into a net present value using the
 user's assumptions: the tax saving is not the gain. A PER deduction is a
 deferral taxed at exit, an FCPI saving comes with fees and locked, risky
 capital, a DEFI forêt credit buys illiquid forest
-parts, a Girardin réduction is bought with cash that never comes back.
+parts, a Jeanbrun dwelling is an all-or-nothing leveraged purchase whose
+first-year saving is assumed to recur for the whole lease, a Girardin réduction is bought with cash that never comes back.
 
 Algorithm (deterministic):
 1. Enumerate the discrete choices (PFU vs barème option).
@@ -25,12 +26,13 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from enum import IntEnum
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from .engine import compute
-from .foyer import DefiForet, FoyerFiscal, ReductionDirecte, Souscription
+from .foyer import (DefiForet, FonciersReelDetail, FoyerFiscal, LogementJeanbrun, ReductionDirecte,
+                    Souscription)
 from .money import ZERO, Money, Rate
 from .rules import RuleSet
 
@@ -91,6 +93,29 @@ class HypForet(Strict):
     risque: RisqueNom = "eleve"  # fire, storm, pests: the asset can lose most of its value
 
 
+class HypJeanbrun(Strict):
+    """One Jeanbrun dwelling bought this year, all or nothing: the budget pays the apport.
+
+    The engine prices the first year only; that saving is assumed to recur each
+    year of the lease (same other income, same interest), which overstates it as
+    interest declines and ignores the first-year prorata.
+    """
+
+    etat: Literal["neuf", "ancien"]
+    secteur: Literal["intermediaire", "social", "tres_social"]
+    prix: Money  # depreciation base before the land share (ancien: + works)
+    apport: Money = Field(gt=0)  # cash paid now: down payment + acquisition fees
+    loyers: Money  # yearly gross rents
+    interets: Money = ZERO  # yearly loan interest
+    autres_charges: Money = ZERO  # yearly deductible charges (taxe foncière, insurance, management...)
+    remboursement_capital: Money = ZERO  # yearly loan principal repaid
+    valeur_revente: Money  # expected sale price net of fees at the end of the lease
+    capital_restant_du: Money = ZERO  # loan principal left at sale
+    impot_plus_value: Money = ZERO  # expected tax on the sale, depreciation add-back included
+    blocage_ans: int = Field(default=9, ge=9)  # 9-year lease commitment
+    risque: RisqueNom = "modere"  # vacancy, unpaid rent, resale price
+
+
 class HypGirardin(Strict):
     taux_reduction: Decimal = Field(gt=1)  # réduction per euro invested (e.g. 1.12)
     risque: RisqueNom = "modere"  # operator / requalification risk; the cash never comes back
@@ -105,6 +130,7 @@ class Leviers(Strict):
     sofica: HypSofica | None = None
     defi_foret: HypForet | None = None  # groupement forestier parts
     defi_foret_sef: HypForet | None = None  # société d'épargne forestière parts (60 % base)
+    jeanbrun: HypJeanbrun | None = None
     girardin_industriel: HypGirardin | None = None
 
 
@@ -137,6 +163,11 @@ class Lever:
     key: str
     risque: Risque
     blocage: int
+    indivisible: ClassVar[bool] = False  # committed once, for exactly headroom()
+
+    def ecart(self, f: FoyerFiscal, r: RuleSet) -> str | None:
+        """Reason the lever cannot apply to this household, None if it can."""
+        return None
 
     def headroom(self, f: FoyerFiscal, r: RuleSet) -> Decimal | None:
         """Max extra amount, None = bounded only by budget (the engine prices the rest)."""
@@ -301,6 +332,47 @@ class Foret(Lever):
 
 
 @dataclass(frozen=True)
+class Jeanbrun(Lever):
+    """Adds one dwelling (rents, charges, depreciation) to the réel fonciers."""
+
+    hyp: HypJeanbrun
+    indivisible: ClassVar[bool] = True
+
+    def ecart(self, f, r):
+        if r.jeanbrun is None:
+            return f"no Jeanbrun rule for income year {r.annee_revenus}"
+        if f.fonciers is not None and not isinstance(f.fonciers, FonciersReelDetail):
+            return "existing fonciers must be entered as reel_detail (Jeanbrun needs the 2044 components)"
+        return None
+
+    def headroom(self, f, r):
+        return self.hyp.apport
+
+    def apply(self, f, amount):
+        p = self.hyp
+        lg = LogementJeanbrun(etat=p.etat, secteur=p.secteur, prix=p.prix, loyers=p.loyers)
+        fo = f.fonciers
+        if fo is None:
+            fo = FonciersReelDetail(recettes=p.loyers, interets=p.interets, autres_charges=p.autres_charges,
+                                    jeanbrun=[lg])
+        else:
+            assert isinstance(fo, FonciersReelDetail)
+            fo = fo.model_copy(update={
+                "recettes": fo.recettes + p.loyers, "interets": fo.interets + p.interets,
+                "autres_charges": fo.autres_charges + p.autres_charges, "jeanbrun": [*fo.jeanbrun, lg]})
+        return f.model_copy(update={"fonciers": fo})
+
+    def npv(self, amount, saving, h, r):
+        p = self.hyp
+        n, d = p.blocage_ans, h.taux_actualisation
+        flux = p.loyers - p.interets - p.autres_charges - p.remboursement_capital
+        v = -amount + _disc(p.valeur_revente - p.capital_restant_du - p.impot_plus_value, n, d)
+        for y in range(n):
+            v += _disc(saving, h.delai_economie_ans + y, d) + _disc(flux, y + 1, d)
+        return v
+
+
+@dataclass(frozen=True)
 class Girardin(Lever):
     hyp: HypGirardin
 
@@ -334,6 +406,8 @@ def build_levers(h: Hypotheses) -> list[Lever]:
         hyp = getattr(lv, key)
         if hyp:
             out.append(Foret(key, _risque(hyp.risque), hyp.blocage_ans, hyp, champ))
+    if lv.jeanbrun:
+        out.append(Jeanbrun("jeanbrun", _risque(lv.jeanbrun.risque), lv.jeanbrun.blocage_ans, lv.jeanbrun))
     if lv.girardin_industriel:
         out.append(Girardin("girardin_industriel", _risque(lv.girardin_industriel.risque), 0,
                             lv.girardin_industriel))
@@ -380,10 +454,26 @@ class Plan(BaseModel):
 
 # ---------------------------------------------------------------- solver
 
-def _greedy(f0: FoyerFiscal, levers: list[Lever], h: Hypotheses, r: RuleSet):
+def _blocs(f0: FoyerFiscal, blocs: list[Lever], h: Hypotheses, r: RuleSet):
+    """Commit indivisible levers whole, priced before the divisible ones; None if over budget."""
+    f, cur, spent = f0, _objective(f0, r), ZERO
+    steps: dict[str, list[tuple[Decimal, Decimal, Decimal]]] = {}
+    for lv in blocs:
+        amt = lv.headroom(f, r)
+        assert amt is not None
+        spent += amt
+        if spent > h.budget:
+            return None
+        nf = lv.apply(f, amt)
+        obj = _objective(nf, r)
+        steps[lv.key] = [(amt, cur - obj, lv.npv(amt, cur - obj, h, r))]
+        f, cur = nf, obj
+    return f, h.budget - spent, steps
+
+
+def _greedy(f0: FoyerFiscal, levers: list[Lever], h: Hypotheses, r: RuleSet, remaining: Decimal):
     f = f0
     cur = _objective(f, r)
-    remaining = h.budget
     steps: dict[str, list[tuple[Decimal, Decimal, Decimal]]] = {lv.key: [] for lv in levers}  # (amount, saving, npv)
     first: dict[str, tuple[Decimal, Decimal]] = {}
     while remaining > 0:
@@ -435,6 +525,8 @@ def optimize(f: FoyerFiscal, h: Hypotheses, r: RuleSet) -> Plan:
             ecartes.append(Ecarte(levier=lv.key, raison=f"risque {lv.risque.name.lower()} > {h.risque_max}"))
         elif lv.blocage > h.blocage_max_ans:
             ecartes.append(Ecarte(levier=lv.key, raison=f"blocage {lv.blocage} ans > {h.blocage_max_ans}"))
+        elif why := lv.ecart(f, r):
+            ecartes.append(Ecarte(levier=lv.key, raison=why))
         elif lv.headroom(f, r) == 0:
             ecartes.append(Ecarte(levier=lv.key, raison="no headroom (cap reached, no rule, or PER plafond unknown)"))
         else:
@@ -447,20 +539,35 @@ def optimize(f: FoyerFiscal, h: Hypotheses, r: RuleSet) -> Plan:
 
     runs = []
     base_obj = _objective(f, r)
+    divisibles = [lv for lv in levers if not lv.indivisible]
+    indivisibles = [lv for lv in levers if lv.indivisible]
+    subsets = [[lv for k, lv in enumerate(indivisibles) if mask >> k & 1]
+               for mask in range(1 << len(indivisibles))]
     for opt in options:
         fo = f.model_copy(update={"capitaux": f.capitaux.model_copy(update={"option_bareme": opt})})
         start = _objective(fo, r)
-        ff, end, steps, first = _greedy(fo, levers, h, r)
-        van = sum((v for s in steps.values() for _, _, v in s), ZERO)
-        # The option switch itself costs no cash: its saving is pure value.
-        van_total = van + _disc(base_obj - start, h.delai_economie_ans, h.taux_actualisation)
-        runs.append((van_total, opt, start, end, steps, first))
-    runs.sort(key=lambda x: (-x[0], x[1]))
+        for subset in subsets:
+            b = _blocs(fo, subset, h, r)
+            if b is None:
+                continue
+            fb, remaining, steps_b = b
+            ff, end, steps, first = _greedy(fb, divisibles, h, r, remaining)
+            steps |= steps_b
+            for k, s in steps_b.items():
+                first[k] = (s[0][1] / s[0][0], s[0][2] / s[0][0])
+            van = sum((v for s in steps.values() for _, _, v in s), ZERO)
+            # The option switch itself costs no cash: its saving is pure value.
+            van_total = van + _disc(base_obj - start, h.delai_economie_ans, h.taux_actualisation)
+            runs.append((van_total, opt, start, end, steps, first))
+    runs.sort(key=lambda x: (-x[0], x[1]))  # stable: on a tie, fewer indivisible levers
     van_total, opt, start, end, steps, first = runs[0]
+    for o in runs:  # first-step value of an indivisible lever left out of the plan
+        if o[1] == opt:
+            first = o[5] | first
 
     allocations = []
     for lv in levers:
-        s = steps[lv.key]
+        s = steps.get(lv.key)
         if not s:
             continue
         allocations.append(Allocation(
@@ -468,8 +575,8 @@ def optimize(f: FoyerFiscal, h: Hypotheses, r: RuleSet) -> Plan:
             economie_impot=sum((x for _, x, _ in s), ZERO), van=sum((v for _, _, v in s), ZERO),
             blocage_ans=lv.blocage, risque=lv.risque.name.lower(), segments=_segments(s)))
     alt = None
-    if len(runs) > 1:
-        o = runs[1]
+    o = next((x for x in runs if x[1] != opt), None)
+    if o is not None:
         alt = {"option_bareme": Decimal(int(o[1])), "van_totale": o[0], "impot_final": o[3]}
     return Plan(
         annee_revenus=f.annee_revenus, option_bareme=opt, impot_initial=base_obj, impot_final=end,

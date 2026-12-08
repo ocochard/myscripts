@@ -124,3 +124,48 @@ def test_closed_fcpi_dropped_jei_kept():
     p = optimize(single(100000), h, RULES)
     assert [(e.levier, e.raison) for e in p.ecartes] == [("fcpi", "versements closed after 2099-02-20")]
     assert "fcpi_jei" in alloc(p)
+
+
+JEANBRUN = {"etat": "neuf", "secteur": "intermediaire", "prix": 250000, "apport": 30000, "loyers": 9000,
+            "interets": 6000, "autres_charges": 2000, "remboursement_capital": 6000,
+            "valeur_revente": 260000, "capital_restant_du": 170000}
+
+
+def test_jeanbrun_all_or_nothing():
+    from fiscal.engine import compute
+    f = single(100000)
+    p = optimize(f, hyp(budget=40000, blocage_max_ans=10, leviers={"jeanbrun": JEANBRUN}), RULES)
+    assert alloc(p) == {"jeanbrun": 30000}
+    # Saving priced by the engine: 7000 depreciation => déficit 6000 on the revenu global
+    with_jb = single(100000, fonciers={"regime": "reel_detail", "recettes": 9000, "interets": 6000,
+                                       "autres_charges": 2000, "jeanbrun": [
+                                           {"etat": "neuf", "secteur": "intermediaire", "prix": 250000,
+                                            "loyers": 9000}]})
+    base, new = compute(f, RULES), compute(with_jb, RULES)
+    assert new.rni == base.rni - 6000
+    assert p.allocations[0].economie_impot == base.impot_net - new.impot_net
+    # Budget below the apport: not bought, not écarté either
+    p = optimize(f, hyp(budget=20000, blocage_max_ans=10, leviers={"jeanbrun": JEANBRUN}), RULES)
+    assert alloc(p) == {} and p.ecartes == []
+
+
+def test_jeanbrun_not_crowded_out_by_better_per_euro():
+    # PER beats Jeanbrun per euro (0.24 vs 0.13); greedy alone fills the 10000 PER plafond and
+    # leaves 25000 < apport. Jeanbrun + 5000 of PER has the higher total NPV.
+    f = single(100000, decl={"per_plafond_disponible": 10000})
+    lv = {"jeanbrun": {**JEANBRUN, "valeur_revente": 240000},
+          "per": {"rendement": "0.03", "annees_avant_retraite": 10, "tmi_sortie": "0.11"}}
+    p = optimize(f, hyp(budget=35000, blocage_max_ans=10, leviers=lv), RULES)
+    assert p.premier_euro["per"][1] > p.premier_euro["jeanbrun"][1] > 0
+    assert alloc(p) == {"jeanbrun": 30000, "per": 5000}
+
+
+def test_jeanbrun_ecarte():
+    lv = {"jeanbrun": JEANBRUN}
+    p = optimize(single(100000, fonciers={"regime": "micro", "recettes": 5000}),
+                 hyp(blocage_max_ans=10, leviers=lv), RULES)
+    assert [e.levier for e in p.ecartes] == ["jeanbrun"] and "reel_detail" in p.ecartes[0].raison
+    # Selling at a loss: negative NPV, not bought
+    p = optimize(single(100000), hyp(budget=40000, blocage_max_ans=10,
+                                     leviers={"jeanbrun": {**JEANBRUN, "valeur_revente": 150000}}), RULES)
+    assert alloc(p) == {}

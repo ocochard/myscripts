@@ -37,5 +37,18 @@ leviers:
     decote_sortie: 0.05
     blocage_ans: 9
     risque: eleve
+  jeanbrun:                  # one dwelling, all or nothing: the budget pays the apport
+    etat: neuf               # neuf | ancien (works >= 30 % of the price)
+    secteur: intermediaire   # intermediaire | social | tres_social
+    prix: 250000             # depreciation base before the 20 % land share
+    apport: 30000            # down payment + notary fees
+    loyers: 9600             # yearly rents (capped by the sector)
+    interets: 7000           # yearly loan interest
+    autres_charges: 2500     # taxe foncière, insurance, management, copro
+    remboursement_capital: 8000
+    valeur_revente: 255000   # net of sale fees after the 9-year lease
+    capital_restant_du: 150000
+    impot_plus_value: 10000  # includes the depreciation add-back
+    risque: modere
   girardin_industriel:
     taux_reduction: 1.12

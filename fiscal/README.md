@@ -67,9 +67,11 @@ wrong column of the right line passes), so extracts stay proposals for review.
 (amount, exact tax saving) into an NPV per lever from the user's assumptions
 (PER = deferral taxed at exit, FCPI/FIP/PME = locked risky capital, SOFICA =
 partial capital return, DEFI forêt = groupement forestier or SEF parts locked
-8+ years, Girardin = cash that never comes back). Greedy by
-marginal NPV per euro, re-evaluated after each step; PFU vs barème is
-enumerated; risk and lock-in are hard filters. Payments made now count for the
+8+ years, Jeanbrun = one leveraged dwelling, all or nothing, whose first-year
+saving is assumed to recur over the 9-year lease, Girardin = cash that never
+comes back). Greedy by
+marginal NPV per euro, re-evaluated after each step; PFU vs barème and
+with/without each indivisible lever (Jeanbrun) are enumerated; risk and lock-in are hard filters. Payments made now count for the
 *current* income year: `rules/ir/revenus-2026.yaml` is provisional (2025 values,
 all `unverified`) until LF 2027 is enacted.
 
