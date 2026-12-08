@@ -15,7 +15,7 @@
 #   MODEL=flashnext ./llmsrv.sh  # Qwen3.8-Flash-Next UD 3.1 IQ3_XXS + Q8 MTP head
 #   SPEC=0 ./llmsrv.sh           # spec-off (no MTP head)
 #   HOST=0.0.0.0 ./llmsrv.sh     # listen on all interfaces (default: 127.0.0.1)
-#   CTX=65536 ./llmsrv.sh        # smaller KV reservation (default: 131072)
+#   CTX=65536 ./llmsrv.sh        # smaller KV reservation (default: 262144)
 #   JINJA=0 ./llmsrv.sh          # disable embedded jinja template (default is on)
 #   LLAMA_DIR=~/other-llama.cpp ./llmsrv.sh  # override llama.cpp build dir
 set -eu
@@ -39,7 +39,7 @@ Environment variables:
   SPEC=0        Spec-off: no MTP head (default: 1).
   HOST=addr     Listen address (default: 127.0.0.1)
   PORT=port     Listen port (default: 8080)
-  CTX=N         --ctx-size (default: 131072). Native context: 1048576
+  CTX=N         --ctx-size (default: 262144). Native context: 1048576
                 (qwen4), 262144 (flashnext). KV memory is reserved up front,
                 and cold prefill grows with filled depth: ~3.5 s (qwen4) /
                 ~8 s (flashnext) at 4 k, ~31 s / ~73 s at 32 k.
@@ -69,7 +69,7 @@ fi
 MODEL=${MODEL:-qwen4}
 HOST=${HOST:-127.0.0.1}
 PORT=${PORT:-8080}
-CTX=${CTX:-131072}
+CTX=${CTX:-262144}
 SPEC=${SPEC:-1}
 JINJA=${JINJA:-1}
 DRY=${DRY:-0}
