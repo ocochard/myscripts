@@ -82,3 +82,22 @@ def test_per_step_split_across_plafonds():
                                                        "tmi_sortie": "0.11"}}), RULES)
     assert alloc(p) == {"per": 2180}
     assert len(p.allocations[0].segments) == 1  # one constant marginal rate, no wasted euro
+
+
+def test_defi_foret_fills_its_cap():
+    # 0.25 credit: NPV/€ = -1 + 0.25/1.03 + 1/1.03**8 > 0; stops at the 6000 cap.
+    h = hyp(leviers={"defi_foret": {"blocage_ans": 8}}, risque_max="eleve")
+    p = optimize(single(100000), h, RULES)
+    assert alloc(p) == {"defi_foret": 6000}
+    assert p.economie_totale == 1500
+
+
+def test_defi_foret_entry_fees_kill_it():
+    h = hyp(leviers={"defi_foret": {"blocage_ans": 8, "frais_entree": "0.10"}}, risque_max="eleve")
+    assert alloc(optimize(single(100000), h, RULES)) == {}
+
+
+def test_defi_foret_filtered_by_lockin():
+    h = hyp(leviers={"defi_foret": {"blocage_ans": 9}}, risque_max="eleve", blocage_max_ans=8)
+    p = optimize(single(100000), h, RULES)
+    assert [e.levier for e in p.ecartes] == ["defi_foret"]

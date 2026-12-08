@@ -7,7 +7,8 @@ QF cap, décote, réductions exceeding the tax, global niche cap) are exact.
 Each lever turns (amount, exact tax saving) into a net present value using the
 user's assumptions: the tax saving is not the gain. A PER deduction is a
 deferral taxed at exit, an FCPI saving comes with fees and locked, risky
-capital, a Girardin réduction is bought with cash that never comes back.
+capital, a DEFI forêt credit buys illiquid forest
+parts, a Girardin réduction is bought with cash that never comes back.
 
 Algorithm (deterministic):
 1. Enumerate the discrete choices (PFU vs barème option).
@@ -28,7 +29,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .engine import compute
-from .foyer import FoyerFiscal, ReductionDirecte, Souscription
+from .foyer import DefiForet, FoyerFiscal, ReductionDirecte, Souscription
 from .money import ZERO, Money, Rate
 from .rules import RuleSet
 
@@ -79,6 +80,16 @@ class HypSofica(Strict):
     risque: RisqueNom = "eleve"
 
 
+class HypForet(Strict):
+    """DEFI forêt: groupement forestier parts, held to 31.12 of the 8th year after purchase."""
+
+    rendement: Decimal = ZERO  # yearly return net of management fees and exit tax
+    frais_entree: Rate = ZERO  # subscription fees, lost on day one
+    decote_sortie: Rate = ZERO  # discount to sell illiquid parts on the secondary market
+    blocage_ans: int = Field(ge=8)
+    risque: RisqueNom = "eleve"  # fire, storm, pests: the asset can lose most of its value
+
+
 class HypGirardin(Strict):
     taux_reduction: Decimal = Field(gt=1)  # réduction per euro invested (e.g. 1.12)
     risque: RisqueNom = "modere"  # operator / requalification risk; the cash never comes back
@@ -90,6 +101,7 @@ class Leviers(Strict):
     fip_corse_outremer: HypFonds | None = None
     pme_ir: HypFonds | None = None
     sofica: HypSofica | None = None
+    defi_foret: HypForet | None = None
     girardin_industriel: HypGirardin | None = None
 
 
@@ -245,6 +257,45 @@ class Sofica(SouscriptionLever):
 
 
 @dataclass(frozen=True)
+class Foret(Lever):
+    """Books the step as groupement forestier parts (7UN), sharing the cap with insurance."""
+
+    hyp: HypForet
+
+    @staticmethod
+    def _current(f: FoyerFiscal) -> DefiForet | None:
+        return next((a for a in f.avantages if a.dispositif == "defi_foret"), None)  # type: ignore[return-value]
+
+    def headroom(self, f, r):
+        rule = r.dispositifs.get("defi_foret")
+        if rule is None:
+            return ZERO
+        cap = rule.plafond_couple if f.couple and rule.plafond_couple else rule.plafond
+        if cap is None:
+            return None
+        cur = self._current(f)
+        if cur is None:
+            return cap
+        p = rule.params
+        used = (cur.acquisition + cur.parts_sef * p["quote_part_sef"]
+                + min(cur.assurance, cur.hectares_assures * p["assurance_par_hectare"]))
+        return max(ZERO, cap - used)
+
+    def apply(self, f, amount):
+        cur = self._current(f)
+        others = [a for a in f.avantages if a.dispositif != "defi_foret"]
+        new = (DefiForet(acquisition=amount) if cur is None
+               else cur.model_copy(update={"acquisition": cur.acquisition + amount}))
+        return f.model_copy(update={"avantages": [*others, new]})
+
+    def npv(self, amount, saving, h, r):
+        p = self.hyp
+        exit_net = (ONE - p.frais_entree) * (ONE + p.rendement) ** p.blocage_ans * (ONE - p.decote_sortie)
+        d = h.taux_actualisation
+        return -amount + _disc(saving, h.delai_economie_ans, d) + _disc(amount * exit_net, p.blocage_ans, d)
+
+
+@dataclass(frozen=True)
 class Girardin(Lever):
     hyp: HypGirardin
 
@@ -274,6 +325,8 @@ def build_levers(h: Hypotheses) -> list[Lever]:
             out.append(Fonds(key, _risque(hyp.risque), hyp.blocage_ans, hyp.tranche_majoree, hyp))
     if lv.sofica:
         out.append(Sofica("sofica", _risque(lv.sofica.risque), lv.sofica.blocage_ans, False, lv.sofica))
+    if lv.defi_foret:
+        out.append(Foret("defi_foret", _risque(lv.defi_foret.risque), lv.defi_foret.blocage_ans, lv.defi_foret))
     if lv.girardin_industriel:
         out.append(Girardin("girardin_industriel", _risque(lv.girardin_industriel.risque), 0,
                             lv.girardin_industriel))
