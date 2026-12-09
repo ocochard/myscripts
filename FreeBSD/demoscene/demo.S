@@ -85,6 +85,8 @@
 #define M_HAT16		8		/* hat on every 16th */
 #define M_LEAD		16
 #define M_CHB		32		/* second chord sequence */
+#define MFADE_STEP	(40 * 16)	/* music fade-out: the last 2 bars */
+#define MFADE_DEC	((1 << 30) / (2 * 16 * STEP_LEN))	/* per sample */
 
 /* Issue the syscall prepared in rax/args; on error exit with status k. */
 .macro try k
@@ -3313,6 +3315,7 @@ music:
 	drm	SNDCTL_DSP_SPEED, rate, 23
 #endif
 
+	movl	$(1 << 30), mgain(%rip)	/* fade-out gain: 1.0 */
 	xor	%r13d, %r13d			/* step number */
 	xor	%r14d, %r14d			/* lead phase */
 	xor	%r15d, %r15d			/* bass phase */
@@ -3449,7 +3452,20 @@ mhat:
 	sar	$9, %eax			/* peak about +/- 3000 */
 	add	%eax, %ebx
 mmix:
-	mov	%bx, (%rdi)
+	cmp	$MFADE_STEP, %r13d		/* fade out over the last 2 bars: */
+	jb	1f				/* gain g goes 1 => 0, and the */
+	mov	mgain(%rip), %eax		/* sample is scaled by g^2, */
+	shr	$15, %eax			/* which sounds more even */
+	imul	%eax, %eax			/* g^2, 1.0 = 32768 */
+	shr	$15, %eax
+	imul	%eax, %ebx
+	sar	$15, %ebx
+	mov	mgain(%rip), %eax		/* g, 1.0 = 2^30 */
+	sub	$MFADE_DEC, %eax
+	jns	2f
+	xor	%eax, %eax
+2:	mov	%eax, mgain(%rip)
+1:	mov	%bx, (%rdi)
 	add	$2, %rdi
 	dec	%ecx
 	jnz	msample
@@ -3514,8 +3530,7 @@ song:
 	.fill	4, 1, M_BASS | M_LEAD | M_CHB	/* 22-25: glenz, breakdown */
 	.fill	6, 1, M_DRIVE | M_CHB		/* 26-31: voxel */
 	.fill	6, 1, M_ALL			/* 32-37: dots */
-	.fill	2, 1, M_KICK | M_BASS | M_LEAD	/* 38-39: fire */
-	.fill	2, 1, M_LEAD			/* 40-41: outro */
+	.fill	4, 1, M_KICK | M_BASS | M_LEAD	/* 38-41: fire, fading out */
 
 	.p2align 4
 v_body:	.float	0, 0, 0, 1			/* body: centre 0, radius 1 */
@@ -3667,6 +3682,7 @@ noise:	.space	4
 kinc:	.space	4
 kphase:	.space	4
 kamp:	.space	4
+mgain:	.space	4
 conn_ids: .space 4 * MAXCONN
 crtc_ids: .space 4 * MAXCONN
 pal:	.space	4 * 256

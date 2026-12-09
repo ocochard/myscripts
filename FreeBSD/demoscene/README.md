@@ -532,7 +532,7 @@ gantt
     breakdown, Dm Bb F C :22, 26
     full, Dm Bb F C   :26, 32
     full              :32, 38
-    outro             :38, 42
+    no hi-hat, fade out :38, 42
 ```
 
 (The scale is in bars.) Each scene arrives through a transition, see
@@ -916,7 +916,15 @@ instruments play (`M_KICK`, `M_BASS`, `M_HAT`, `M_HAT16` for a hi-hat on
 every step, `M_LEAD`) and which chords (`M_CHB`). That is how the music
 follows the scenes: faster hi-hats for the rotozoomer, a breakdown with
 no drums and new chords for the glenz vectors, everything back for the
-voxel flight, and only the lead at the end.
+voxel flight, and no hi-hat for the fire.
+
+**Fade out.** During the last 2 bars, each sample is multiplied by a
+gain `g` that goes down from 1 to 0, squared: `g²` (in `mmix`). Our ears
+hear loudness roughly on a logarithmic scale, so a straight line from 1
+to 0 would seem to stay loud and then drop at the very end; the square
+makes the fade sound more even. Measured on the test build: -9.8 dBFS
+(RMS) before, then -11.6, -16.9, -25.0 and -38.9 dBFS over the four
+half bars, and exact silence at the end.
 
 The kick "on every beat" (four-on-the-floor) and the bass on the
 off-beat are the backbone of most techno and house music. Keeping the
