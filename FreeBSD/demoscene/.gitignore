@@ -9,3 +9,6 @@ demo-frames
 demo-frames.raw
 mkfont
 font.h
+demo-video
+demo-video.fifo
+demo.mp4

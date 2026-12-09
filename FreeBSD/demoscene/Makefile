@@ -42,9 +42,34 @@ demo-frames.raw: demo.S drmdefs.h font.h
 	brandelf -t FreeBSD demo-frames
 	./demo-frames
 
+# The whole demo as a video file, rendered offline (needs multimedia/ffmpeg):
+# 1920x1080 at 60 fps, H.264 + AAC. The frames go through a named pipe
+# straight into ffmpeg, so the raw video (about 39 GB) never hits the disk.
+VIDEO_W?=	1920
+VIDEO_H?=	1080
+VIDEO_FPS?=	60
+demo.mp4: demo.S drmdefs.h font.h demo-audio.raw
+	${CC} -DDUMP_FRAMES -DDUMP_W=${VIDEO_W} -DDUMP_H=${VIDEO_H} \
+	    -DDUMP_FPS=${VIDEO_FPS} '-DDUMP_N=(DURATION_MS * DUMP_FPS / 1000)' \
+	    '-DDUMP_FILE="demo-video.fifo"' -c -o demo-video.o demo.S
+	${LD} -static -nostdlib -e _start -s -N -o demo-video demo-video.o
+	brandelf -t FreeBSD demo-video
+	rm -f demo-video.fifo
+	mkfifo demo-video.fifo
+	./demo-video & \
+	ffmpeg -y -loglevel warning -stats \
+	    -f rawvideo -pixel_format bgr0 -video_size ${VIDEO_W}x${VIDEO_H} \
+	    -framerate ${VIDEO_FPS} -i demo-video.fifo \
+	    -f s16le -ar 48000 -ac 1 -i demo-audio.raw \
+	    -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a aac -b:a 192k \
+	    -shortest demo.mp4; \
+	st=$$?; wait; rm -f demo-video.fifo; exit $$st
+	@ls -l demo.mp4
+
 clean:
 	rm -f ${PROGS} ${PROGS:=.o} drmdefs drmdefs.h mkfont font.h
 	rm -f demo-dump demo-dump.o demo-audio.raw
 	rm -f demo-frames demo-frames.o demo-frames.raw
+	rm -f demo-video demo-video.o demo-video.fifo demo.mp4
 
 .PHONY: all clean

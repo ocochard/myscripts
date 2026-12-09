@@ -1028,6 +1028,33 @@ preprocessor flag that adds a few lines at the start of the program:
   magick -size 1280x720 -depth 8 bgra:demo-frames.raw -alpha off frame-%d.png
   ```
 
+### The demo as a video file
+
+`make demo.mp4` renders the whole demo offline into a video file, for
+example to share it or watch it on a machine without FreeBSD:
+1920x1080 at 60 frames per second, H.264 video and AAC audio (it needs
+the `multimedia/ffmpeg` package). It takes about a minute on a Ryzen 7
+7735HS and gives a file of about 160 MB.
+
+It combines the two test builds above:
+
+```mermaid
+flowchart LR
+    A["demo-audio<br/>(-DDUMP_AUDIO)"] --> AR[demo-audio.raw]
+    V["demo-video<br/>(-DDUMP_FRAMES, 1920x1080,<br/>DUMP_FPS=60, all 4725 frames)"] --> F["demo-video.fifo<br/>(named pipe)"]
+    F --> FF[ffmpeg]
+    AR --> FF
+    FF --> M[demo.mp4]
+```
+
+The raw frames would take 39 GB (1920 × 1080 × 4 bytes × 4725 frames),
+so they go through a *named pipe* (`mkfifo`): a special file that is
+not stored anywhere, what one program writes into it is read directly
+by the other. `DUMP_FPS` places frame `i` at `i × 1000 / 60` ms, rounded
+down to the millisecond, since `t` is a whole number of milliseconds.
+`VIDEO_W`, `VIDEO_H` and `VIDEO_FPS` can be changed on the command line,
+for example `make demo.mp4 VIDEO_W=1280 VIDEO_H=720 VIDEO_FPS=50`.
+
 ## Things to try
 
 - Change `DURATION_MS`, or the shifts in the plasma formula (`shr $2`,

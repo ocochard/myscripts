@@ -64,6 +64,15 @@
 #ifndef DUMP_T0
 #define DUMP_T0		0		/* test build: time of the first one */
 #endif
+#ifndef DUMP_W
+#define DUMP_W		1280		/* test build: frame size */
+#endif
+#ifndef DUMP_H
+#define DUMP_H		720
+#endif
+#ifndef DUMP_FILE
+#define DUMP_FILE	"demo-frames.raw"	/* test build: output */
+#endif
 
 /* From <sys/soundcard.h> (not assembler-safe, so values are copied). */
 #define SNDCTL_DSP_SPEED	0xc0045002
@@ -148,12 +157,13 @@ sinloop:
 	call	mkorb				/* 3D model of the FreeBSD orb */
 #ifdef DUMP_FRAMES
 	/*
-	 * Test build: render DUMP_N frames at 1280x720 into memory, every
-	 * DUMP_DT ms, and write them as raw BGRX pixels to a file.
+	 * Test build: render DUMP_N frames of DUMP_W x DUMP_H into memory,
+	 * every DUMP_DT ms (or at DUMP_FPS frames per second when defined),
+	 * and write them as raw BGRX pixels to DUMP_FILE, a file or a pipe.
 	 */
-	movl	$1280, width(%rip)
-	movl	$720, height(%rip)
-	movl	$(1280 * 4), dumb+drm_mode_create_dumb_pitch(%rip)
+	movl	$DUMP_W, width(%rip)
+	movl	$DUMP_H, height(%rip)
+	movl	$(DUMP_W * 4), dumb+drm_mode_create_dumb_pitch(%rip)
 	lea	fbuf(%rip), %rax
 	mov	%rax, dst(%rip)
 	lea	framefile(%rip), %rdi
@@ -166,17 +176,29 @@ sinloop:
 	call	mkscenes
 	xor	%r14d, %r14d
 dumploop:
+#ifdef DUMP_FPS
+	imul	$1000, %r14d, %eax		/* frame i at i * 1000 / fps ms */
+	xor	%edx, %edx
+	mov	$DUMP_FPS, %ecx
+	div	%ecx
+#else
 	imul	$DUMP_DT, %r14d, %eax
+#endif
 	add	$DUMP_T0, %eax
 	mov	%eax, t(%rip)
 	push	%r14
 	call	scene
 	pop	%r14
-	mov	fd(%rip), %edi
-	lea	fbuf(%rip), %rsi
-	mov	$(1280 * 720 * 4), %edx
+	lea	fbuf(%rip), %r12		/* write it all, short writes ok */
+	mov	$(DUMP_W * DUMP_H * 4), %ebx
+1:	mov	fd(%rip), %edi
+	mov	%r12, %rsi
+	mov	%rbx, %rdx
 	mov	$SYS_write, %eax
 	try	2
+	add	%rax, %r12
+	sub	%rax, %rbx
+	jnz	1b
 	inc	%r14d
 	cmp	$DUMP_N, %r14d
 	jne	dumploop
@@ -3498,7 +3520,7 @@ dsp:	.asciz	"/dev/dsp"
 dumpfile: .asciz "demo-audio.raw"
 #endif
 #ifdef DUMP_FRAMES
-framefile: .asciz "demo-frames.raw"
+framefile: .asciz DUMP_FILE
 #endif
 	.p2align 2
 c128:	.long	128
@@ -3786,5 +3808,5 @@ tcy:	.space	4
 	.p2align 3
 fbufp:	.space	8
 #ifdef DUMP_FRAMES
-fbuf:	.space	1280 * 720 * 4
+fbuf:	.space	DUMP_W * DUMP_H * 4
 #endif
