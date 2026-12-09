@@ -31,6 +31,12 @@
 #define MAXCONN		32
 #define MAXMODES	256
 #define MAXW		8192
+#define MAXR		256		/* orb body radius limit, pixels */
+#define ZMAX		(4 * MAXR + 4)	/* depth buffer side limit */
+#define NHORN		48		/* spheres per horn */
+#define NSPH		(1 + 2 * NHORN)	/* body + 2 horns */
+#define DUMP_N		8		/* test build: frames to dump */
+#define DUMP_DT		117		/* test build: ms between frames */
 
 /* From <sys/soundcard.h> (not assembler-safe, so values are copied). */
 #define SNDCTL_DSP_SPEED	0xc0045002
@@ -52,6 +58,25 @@
 	syscall
 	movl	$\k, step(%rip)		/* mov leaves the carry flag intact */
 	jc	fail
+.endm
+
+/* Clamp register r to 0 .. lim. */
+.macro clampi r, lim
+	test	\r, \r
+	jns	8f
+	xor	\r, \r
+8:	cmp	\lim, \r
+	jle	9f
+	mov	\lim, \r
+9:
+.endm
+
+/* rdi = address of framebuffer row r. */
+.macro rowptr r
+	mov	\r, %eax
+	imul	dumb+drm_mode_create_dumb_pitch(%rip), %eax
+	mov	dst(%rip), %rdi
+	add	%rax, %rdi
 .endm
 
 /* ioctl(fd, req, &arg) with error step k. */
@@ -85,6 +110,40 @@ sinloop:
 	cmp	$256, %ebx
 	jne	sinloop
 	fstp	%st(0)
+	call	mkorb				/* 3D model of the FreeBSD orb */
+#ifdef DUMP_FRAMES
+	/*
+	 * Test build: render DUMP_N frames at 1280x720 into memory, every
+	 * DUMP_DT ms, and write them as raw BGRX pixels to a file.
+	 */
+	movl	$1280, width(%rip)
+	movl	$720, height(%rip)
+	movl	$(1280 * 4), dumb+drm_mode_create_dumb_pitch(%rip)
+	lea	fbuf(%rip), %rax
+	mov	%rax, dst(%rip)
+	lea	framefile(%rip), %rdi
+	mov	$(O_WRONLY | O_CREAT | O_TRUNC), %esi
+	mov	$0644, %edx
+	mov	$SYS_open, %eax
+	try	1
+	mov	%eax, fd(%rip)
+	xor	%r14d, %r14d
+dumploop:
+	imul	$DUMP_DT, %r14d, %eax
+	mov	%eax, t(%rip)
+	call	render
+	call	orb
+	mov	fd(%rip), %edi
+	lea	fbuf(%rip), %rsi
+	mov	$(1280 * 720 * 4), %edx
+	mov	$SYS_write, %eax
+	try	2
+	inc	%r14d
+	cmp	$DUMP_N, %r14d
+	jne	dumploop
+	xor	%edi, %edi
+	jmp	quit
+#endif
 #ifdef DUMP_AUDIO
 	jmp	music				/* test build: audio only */
 #endif
@@ -215,6 +274,7 @@ bufloop:
 	mov	fbmem(%rip), %rax
 	mov	%rax, dst(%rip)
 	call	render
+	call	orb
 
 	/* Modeset: buffer 0 on the chosen CRTC/connector/mode. */
 	lea	connid(%rip), %rax
@@ -258,6 +318,7 @@ frame:
 	mov	(%rdx,%rax,8), %rdx
 	mov	%rdx, dst(%rip)
 	call	render
+	call	orb
 
 	mov	back(%rip), %eax		/* show it at the next vblank */
 	lea	fbid(%rip), %rdx
@@ -421,6 +482,423 @@ pixloop:
 	inc	%r13d
 	cmp	height(%rip), %r13d
 	jb	rowloop
+	ret
+
+/*
+ * The FreeBSD orb, drawn over the plasma at time t into dst.
+ *
+ * 3D model, in "orb units" (body radius 1, x right, y up, z toward the
+ * viewer): the body is one sphere, each horn a chain of NHORN spheres of
+ * decreasing radius along a curve (built once by mkorb). Each frame:
+ *   - the model is rotated around the vertical axis (it rocks left/right),
+ *   - each sphere is projected to the screen (orthographic: x, y scaled
+ *     by the radius in pixels) and drawn as an "impostor": for every pixel
+ *     of its square, the sphere surface depth and normal are computed
+ *     directly from the distance to the centre,
+ *   - a depth buffer (zbuf) keeps, per pixel, the nearest surface so far,
+ *     so spheres hide each other correctly where horns meet the body,
+ *   - the orb bounces with a parabola, landing every 2 beats of the music,
+ *     above a dithered shadow on an invisible floor.
+ */
+orb:
+	/* Body radius in pixels: Rpx = min(height / 6, MAXR). */
+	mov	height(%rip), %eax
+	xor	%edx, %edx
+	mov	$6, %ecx
+	div	%ecx
+	cmp	$MAXR, %eax
+	jbe	1f
+	mov	$MAXR, %eax
+1:	mov	%eax, rpx_i(%rip)
+	cvtsi2ss %eax, %xmm0
+	movss	%xmm0, rpx(%rip)
+	lea	4(,%rax,4), %ecx		/* depth buffer side: 4 Rpx + 4 */
+	mov	%ecx, zw(%rip)
+
+	/* Floor at 15/16 of the screen height. */
+	mov	height(%rip), %eax
+	mov	%eax, %edx
+	shr	$4, %edx
+	sub	%edx, %eax
+	cvtsi2ss %eax, %xmm0
+	movss	%xmm0, floory(%rip)
+
+	/*
+	 * Bounce: p = phase in the bounce period (0..1), h = 4p(1-p) is a
+	 * parabola, 0 on the floor and 1 at the top. The period is 2 beats
+	 * = 937.5 ms, so in half-milliseconds: p = (2t mod 1875) / 1875.
+	 */
+	mov	t(%rip), %eax
+	add	%eax, %eax
+	xor	%edx, %edx
+	mov	$1875, %ecx
+	div	%ecx
+	cvtsi2ss %edx, %xmm0
+	mulss	f_inv1875(%rip), %xmm0		/* p */
+	movss	f_one(%rip), %xmm1
+	subss	%xmm0, %xmm1
+	mulss	%xmm0, %xmm1
+	mulss	f_four(%rip), %xmm1		/* h */
+
+	/*
+	 * Rubber ball: while h < SQ (around each landing) the orb touches
+	 * the floor and is squashed, by s = (SQ - h) / SQ, 1 at the impact.
+	 * It gets 30% shorter and 15% wider at most. The flight height uses
+	 * hn = (h - SQ) / (1 - SQ), so it reaches the floor when s starts.
+	 */
+	movss	f_sq(%rip), %xmm4
+	subss	%xmm1, %xmm4
+	mulss	f_invsq(%rip), %xmm4
+	maxss	f_zero(%rip), %xmm4		/* s */
+	movss	f_one(%rip), %xmm5
+	movss	%xmm4, %xmm6
+	mulss	f_0_3(%rip), %xmm6
+	subss	%xmm6, %xmm5			/* sy = 1 - 0.3 s */
+	mulss	rpx(%rip), %xmm5
+	movss	%xmm5, rpxy(%rip)		/* vertical radius scale */
+	mulss	f_0_15(%rip), %xmm4
+	addss	f_one(%rip), %xmm4		/* sx = 1 + 0.15 s */
+	mulss	rpx(%rip), %xmm4
+	movss	%xmm4, rpxx(%rip)		/* horizontal radius scale */
+	subss	f_sq(%rip), %xmm1
+	mulss	f_invsq1(%rip), %xmm1
+	maxss	f_zero(%rip), %xmm1		/* hn */
+	movss	%xmm1, hb(%rip)
+
+	movss	floory(%rip), %xmm2		/* jump height: floor - 3.2 Rpx */
+	movss	rpx(%rip), %xmm3
+	mulss	f_3_2(%rip), %xmm3
+	subss	%xmm3, %xmm2
+	maxss	f_zero(%rip), %xmm2
+	mulss	%xmm1, %xmm2
+	movss	floory(%rip), %xmm0		/* cy = floor - Rpx sy - hn jump */
+	subss	rpxy(%rip), %xmm0
+	subss	%xmm2, %xmm0
+	movss	%xmm0, cyf(%rip)
+
+	/* cx swings across the screen: w/2 + (w/2 - 2 Rpx) sin(2 pi t / 7 s) */
+	fildl	t(%rip)
+	fmuls	f_w7000(%rip)
+	fsin
+	fstps	tmpf(%rip)
+	mov	width(%rip), %eax
+	shr	$1, %eax
+	mov	rpx_i(%rip), %ecx
+	add	%ecx, %ecx
+	mov	%eax, %edx
+	sub	%ecx, %edx
+	cvtsi2ss %edx, %xmm0
+	mulss	tmpf(%rip), %xmm0
+	cvtsi2ss %eax, %xmm1
+	addss	%xmm1, %xmm0
+	movss	%xmm0, cxf(%rip)
+
+	/* Rotation angle a = -0.35 + 0.6 sin(2 pi t / 4 s), then cos, sin. */
+	fildl	t(%rip)
+	fmuls	f_w4000(%rip)
+	fsin
+	fmuls	f_0_6(%rip)
+	fadds	f_m0_35(%rip)
+	fsincos					/* st0 = cos a, st1 = sin a */
+	fstps	caf(%rip)
+	fstps	saf(%rip)
+
+	/* Depth buffer: a zw x zw square centred on the orb, cleared to -inf. */
+	mov	zw(%rip), %ecx
+	shr	$1, %ecx
+	cvttss2si cxf(%rip), %eax
+	sub	%ecx, %eax
+	mov	%eax, zbx0(%rip)
+	cvttss2si cyf(%rip), %eax
+	sub	%ecx, %eax
+	mov	%eax, zby0(%rip)
+	lea	zbuf(%rip), %rdi
+	mov	zw(%rip), %ecx
+	imul	%ecx, %ecx
+	mov	$0xff800000, %eax		/* -infinity as a float */
+	rep stosl
+
+	/*
+	 * Shadow: an ellipse on the floor, smaller when the orb is high.
+	 * Drawn by blacking out every other pixel (checkerboard dithering):
+	 * it looks 50% darker without reading the framebuffer back, which is
+	 * slow because it lives in write-combined graphics memory.
+	 */
+	movss	hb(%rip), %xmm1
+	mulss	f_half(%rip), %xmm1
+	movss	f_1_1(%rip), %xmm0
+	subss	%xmm1, %xmm0
+	mulss	rpxx(%rip), %xmm0		/* half width w */
+	movss	%xmm0, %xmm1
+	mulss	f_0_2(%rip), %xmm1		/* half height */
+	movss	f_one(%rip), %xmm14
+	divss	%xmm0, %xmm14
+	movss	f_one(%rip), %xmm15
+	divss	%xmm1, %xmm15
+	movss	cxf(%rip), %xmm2
+	subss	%xmm0, %xmm2
+	cvttss2si %xmm2, %r11d
+	clampi	%r11d, width(%rip)
+	movss	cxf(%rip), %xmm2
+	addss	%xmm0, %xmm2
+	cvttss2si %xmm2, %r8d
+	inc	%r8d
+	clampi	%r8d, width(%rip)
+	movss	floory(%rip), %xmm2
+	subss	%xmm1, %xmm2
+	cvttss2si %xmm2, %r9d
+	clampi	%r9d, height(%rip)
+	movss	floory(%rip), %xmm2
+	addss	%xmm1, %xmm2
+	cvttss2si %xmm2, %r10d
+	inc	%r10d
+	clampi	%r10d, height(%rip)
+	cmp	%r8d, %r11d
+	jge	shdone
+	cmp	%r10d, %r9d
+	jge	shdone
+shrow:
+	cvtsi2ss %r9d, %xmm2
+	subss	floory(%rip), %xmm2
+	mulss	%xmm15, %xmm2
+	mulss	%xmm2, %xmm2			/* (dy / half height)^2 */
+	rowptr	%r9d
+	mov	%r11d, %ecx
+shpix:
+	mov	%ecx, %eax			/* checkerboard: skip odd x + y */
+	xor	%r9d, %eax
+	test	$1, %eax
+	jnz	shnext
+	cvtsi2ss %ecx, %xmm3
+	subss	cxf(%rip), %xmm3
+	mulss	%xmm14, %xmm3
+	mulss	%xmm3, %xmm3
+	addss	%xmm2, %xmm3
+	comiss	f_one(%rip), %xmm3		/* inside the ellipse? */
+	jae	shnext
+	movl	$0, (%rdi,%rcx,4)
+shnext:
+	inc	%ecx
+	cmp	%r8d, %ecx
+	jl	shpix
+	inc	%r9d
+	cmp	%r10d, %r9d
+	jl	shrow
+shdone:
+
+	/*
+	 * Spheres. Registers while drawing one sphere:
+	 *   xmm8 = 1 / y radius in pixels (differs from x when squashed),
+	 *   xmm9 = centre y (screen), xmm10 = ny, xmm11 = ny^2,
+	 *   xmm12 = radius (orb units), xmm13 = centre depth z,
+	 *   xmm14 = centre x (screen), xmm15 = 1 / x radius in pixels,
+	 *   r11d..r8d = x range, r9d..r10d = y range, rdi = framebuffer row,
+	 *   rbx = depth buffer row (indexed by screen x).
+	 */
+	lea	sph(%rip), %r12
+	mov	$NSPH, %r13d
+sphloop:
+	movss	(%r12), %xmm0			/* rotate around y: */
+	movss	8(%r12), %xmm1
+	movss	%xmm0, %xmm2			/* xr = x cos a + z sin a */
+	mulss	caf(%rip), %xmm2
+	movss	%xmm1, %xmm3
+	mulss	saf(%rip), %xmm3
+	addss	%xmm3, %xmm2
+	mulss	caf(%rip), %xmm1		/* zr = z cos a - x sin a */
+	mulss	saf(%rip), %xmm0
+	subss	%xmm0, %xmm1
+	movss	%xmm1, %xmm13
+	movss	12(%r12), %xmm12
+
+	mulss	rpxx(%rip), %xmm2		/* project to the screen */
+	addss	cxf(%rip), %xmm2
+	movss	%xmm2, %xmm14			/* centre x */
+	movss	4(%r12), %xmm3
+	mulss	rpxy(%rip), %xmm3
+	movss	cyf(%rip), %xmm9
+	subss	%xmm3, %xmm9			/* centre y (screen y goes down) */
+	movss	%xmm12, %xmm5
+	mulss	rpxx(%rip), %xmm5		/* x radius in pixels */
+	movss	f_one(%rip), %xmm15
+	divss	%xmm5, %xmm15
+	movss	%xmm12, %xmm7
+	mulss	rpxy(%rip), %xmm7		/* y radius in pixels */
+	movss	f_one(%rip), %xmm8
+	divss	%xmm7, %xmm8
+
+	movss	%xmm14, %xmm6			/* bounding square, clipped */
+	subss	%xmm5, %xmm6
+	cvttss2si %xmm6, %r11d
+	clampi	%r11d, width(%rip)
+	movss	%xmm14, %xmm6
+	addss	%xmm5, %xmm6
+	cvttss2si %xmm6, %r8d
+	inc	%r8d
+	clampi	%r8d, width(%rip)
+	movss	%xmm9, %xmm6
+	subss	%xmm7, %xmm6
+	cvttss2si %xmm6, %r9d
+	clampi	%r9d, height(%rip)
+	movss	%xmm9, %xmm6
+	addss	%xmm7, %xmm6
+	cvttss2si %xmm6, %r10d
+	inc	%r10d
+	clampi	%r10d, height(%rip)
+	cmp	%r8d, %r11d
+	jge	sphnext
+	cmp	%r10d, %r9d
+	jge	sphnext
+	subss	f_half(%rip), %xmm14		/* sample at pixel centres */
+	subss	f_half(%rip), %xmm9
+
+sphrow:
+	cvtsi2ss %r9d, %xmm0			/* ny = (centre y - y) / ry */
+	movss	%xmm9, %xmm10
+	subss	%xmm0, %xmm10
+	mulss	%xmm8, %xmm10
+	movss	%xmm10, %xmm11
+	mulss	%xmm11, %xmm11
+	comiss	f_one(%rip), %xmm11		/* row misses the circle */
+	jae	sphrownext
+	rowptr	%r9d
+	mov	%r9d, %eax			/* rbx = &zbuf[row][-zbx0] */
+	sub	zby0(%rip), %eax
+	imul	zw(%rip), %eax
+	sub	zbx0(%rip), %eax
+	cltq
+	lea	zbuf(%rip), %rbx
+	lea	(%rbx,%rax,4), %rbx
+	mov	%r11d, %ecx
+sphpix:
+	cvtsi2ss %ecx, %xmm0			/* nx = (x - centre x) / rx */
+	subss	%xmm14, %xmm0
+	mulss	%xmm15, %xmm0
+	movss	%xmm0, %xmm1
+	mulss	%xmm1, %xmm1
+	addss	%xmm11, %xmm1			/* nx^2 + ny^2 */
+	comiss	f_one(%rip), %xmm1		/* outside the circle */
+	jae	sphpixnext
+	movss	f_one(%rip), %xmm2		/* nz = sqrt(1 - nx^2 - ny^2) */
+	subss	%xmm1, %xmm2
+	sqrtss	%xmm2, %xmm2
+	movss	%xmm2, %xmm3			/* surface depth = z + r nz */
+	mulss	%xmm12, %xmm3
+	addss	%xmm13, %xmm3
+	comiss	(%rbx,%rcx,4), %xmm3		/* behind what is there? */
+	jbe	sphpixnext
+	movss	%xmm3, (%rbx,%rcx,4)
+	call	shade
+	mov	%eax, (%rdi,%rcx,4)
+sphpixnext:
+	inc	%ecx
+	cmp	%r8d, %ecx
+	jl	sphpix
+sphrownext:
+	inc	%r9d
+	cmp	%r10d, %r9d
+	jl	sphrow
+sphnext:
+	add	$16, %r12
+	dec	%r13d
+	jnz	sphloop
+	ret
+
+/*
+ * Colour of a surface point with normal (nx, ny, nz) = (xmm0, xmm10,
+ * xmm2), returned as 0x00RRGGBB in eax. Glossy red:
+ *   diffuse  = max(0, n . L), L = light from the upper left
+ *   specular = max(0, n . H)^32, H = half-way between L and the viewer
+ *   rim      = (1 - nz)^2 on the left side: the white glassy edge
+ * B, G, R are computed together in one SSE register (4 floats), then
+ * converted and packed to bytes with saturation (values > 255 => 255).
+ */
+shade:
+	movss	%xmm0, %xmm3			/* diffuse */
+	mulss	f_lx(%rip), %xmm3
+	movss	%xmm10, %xmm4
+	mulss	f_ly(%rip), %xmm4
+	addss	%xmm4, %xmm3
+	movss	%xmm2, %xmm4
+	mulss	f_lz(%rip), %xmm4
+	addss	%xmm4, %xmm3
+	maxss	f_zero(%rip), %xmm3
+
+	movss	%xmm0, %xmm4			/* specular */
+	mulss	f_hx(%rip), %xmm4
+	movss	%xmm10, %xmm5
+	mulss	f_hy(%rip), %xmm5
+	addss	%xmm5, %xmm4
+	movss	%xmm2, %xmm5
+	mulss	f_hz(%rip), %xmm5
+	addss	%xmm5, %xmm4
+	maxss	f_zero(%rip), %xmm4
+	mulss	%xmm4, %xmm4			/* ^2 */
+	mulss	%xmm4, %xmm4			/* ^4 */
+	mulss	%xmm4, %xmm4			/* ^8 */
+	mulss	%xmm4, %xmm4			/* ^16 */
+	mulss	%xmm4, %xmm4			/* ^32 */
+	mulss	f_255(%rip), %xmm4
+
+	movss	f_one(%rip), %xmm5		/* rim */
+	subss	%xmm2, %xmm5
+	movss	%xmm5, %xmm6
+	mulss	%xmm6, %xmm6			/* (1 - nz)^2 */
+	movss	%xmm0, %xmm5
+	mulss	f_half(%rip), %xmm5
+	movss	f_half(%rip), %xmm7
+	subss	%xmm5, %xmm7			/* 0.5 - 0.5 nx: 1 left, 0 right */
+	mulss	%xmm7, %xmm6
+	mulss	f_rim(%rip), %xmm6
+	addss	%xmm6, %xmm4			/* white = specular + rim */
+
+	shufps	$0, %xmm4, %xmm4		/* broadcast to B, G, R, X */
+	shufps	$0, %xmm3, %xmm3
+	mulps	v_diff(%rip), %xmm3		/* diffuse * (20, 20, 178, 0) */
+	addps	v_amb(%rip), %xmm3		/* + (0, 0, 77, 0) */
+	addps	%xmm4, %xmm3
+	cvtps2dq %xmm3, %xmm3			/* floats => int32 */
+	packssdw %xmm3, %xmm3			/* => int16 */
+	packuswb %xmm3, %xmm3			/* => uint8, clamped to 0..255 */
+	movd	%xmm3, %eax
+	ret
+
+/*
+ * Build the orb model in sph[] (x, y, z, radius per sphere): the body,
+ * then for each horn NHORN spheres at u = 0 .. 1 along
+ *   P(u) = B + u D + u^2 C,  radius = 0.30 - 0.28 u
+ * (B on the upper body, D pointing outward, C curling the tip up/in),
+ * with x negated for the left horn. Done with packed SSE: one register
+ * holds (x, y, z, radius) and the 4 lanes are computed at once.
+ */
+mkorb:
+	lea	sph(%rip), %rdi
+	movaps	v_body(%rip), %xmm0
+	movaps	%xmm0, (%rdi)
+	add	$16, %rdi
+	lea	v_sides(%rip), %rsi
+	mov	$2, %r8d
+mkside:
+	xor	%ecx, %ecx
+mkhorn:
+	cvtsi2ss %ecx, %xmm0
+	mulss	f_invh(%rip), %xmm0		/* u = i / (NHORN - 1) */
+	shufps	$0, %xmm0, %xmm0
+	movaps	v_hornd(%rip), %xmm1
+	mulps	%xmm0, %xmm1
+	addps	v_hornb(%rip), %xmm1
+	mulps	%xmm0, %xmm0
+	mulps	v_hornc(%rip), %xmm0
+	addps	%xmm0, %xmm1
+	mulps	(%rsi), %xmm1			/* (+-1, 1, 1, 1) */
+	movaps	%xmm1, (%rdi)
+	add	$16, %rdi
+	inc	%ecx
+	cmp	$NHORN, %ecx
+	jne	mkhorn
+	add	$16, %rsi
+	dec	%r8d
+	jnz	mkside
 	ret
 
 /*
@@ -614,6 +1092,9 @@ dsp:	.asciz	"/dev/dsp"
 #ifdef DUMP_AUDIO
 dumpfile: .asciz "plasma-audio.raw"
 #endif
+#ifdef DUMP_FRAMES
+framefile: .asciz "plasma-frames.raw"
+#endif
 	.p2align 2
 c128:	.long	128
 c127:	.long	127
@@ -630,7 +1111,45 @@ chords:
 	.long	23410256, 29494793, 35075566, 46819617	/* C:  C4 E4 G4 C5 */
 	.long	17537783, 22095817, 26276252, 35075566	/* G:  G3 B3 D4 G4 */
 
+	.p2align 4
+v_body:	.float	0, 0, 0, 1			/* body: centre 0, radius 1 */
+v_hornb: .float	0.5614, 0.4411, 0.3609, 0.30	/* B, base radius */
+v_hornd: .float	0.60, 0.22, 0.05, -0.28		/* D, radius change */
+v_hornc: .float	-0.12, 0.38, 0, 0		/* C */
+v_sides: .float	-1, 1, 1, 1			/* left horn: mirror x */
+	.float	1, 1, 1, 1			/* right horn */
+v_diff:	.float	20, 20, 178, 0			/* B, G, R per unit diffuse */
+v_amb:	.float	0, 0, 77, 0			/* ambient red */
+f_zero:	.float	0
+f_half:	.float	0.5
+f_one:	.float	1
+f_four:	.float	4
+f_0_2:	.float	0.2
+f_0_6:	.float	0.6
+f_m0_35: .float	-0.35
+f_1_1:	.float	1.1
+f_3_2:	.float	3.2
+f_0_3:	.float	0.3
+f_0_15:	.float	0.15
+f_sq:	.float	0.15				/* SQ: squash while h < SQ */
+f_invsq: .float	6.666667			/* 1 / SQ */
+f_invsq1: .float 1.176471			/* 1 / (1 - SQ) */
+f_255:	.float	255
+f_rim:	.float	255
+f_inv1875: .float 0.000533333			/* 1 / 1875 */
+f_invh:	.float	0.0212766			/* 1 / (NHORN - 1) */
+f_w7000: .float	0.000897598			/* 2 pi / 7000 ms */
+f_w4000: .float	0.00157080			/* 2 pi / 4000 ms */
+f_lx:	.float	-0.5015				/* light direction L */
+f_ly:	.float	0.6018
+f_lz:	.float	0.6219
+f_hx:	.float	-0.2784				/* half vector H */
+f_hy:	.float	0.3341
+f_hz:	.float	0.9005
+
 	.bss
+	.p2align 4
+sph:	.space	16 * NSPH
 	.p2align 3
 t0:	.space	8
 dst:	.space	8
@@ -671,3 +1190,22 @@ sintab:	.space	256
 xa:	.space	MAXW
 xb:	.space	MAXW
 abuf:	.space	STEP_LEN * 2
+	.p2align 2
+rpx_i:	.space	4
+zw:	.space	4
+zbx0:	.space	4
+zby0:	.space	4
+rpx:	.space	4
+floory:	.space	4
+hb:	.space	4
+cxf:	.space	4
+cyf:	.space	4
+caf:	.space	4
+saf:	.space	4
+tmpf:	.space	4
+rpxx:	.space	4
+rpxy:	.space	4
+zbuf:	.space	4 * ZMAX * ZMAX
+#ifdef DUMP_FRAMES
+fbuf:	.space	1280 * 720 * 4
+#endif

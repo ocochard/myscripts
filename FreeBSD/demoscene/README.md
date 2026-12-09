@@ -11,7 +11,7 @@ written in assembly without any library, not even the C library:
 | Program  | Size    | What it does                                                 |
 |----------|---------|--------------------------------------------------------------|
 | `tone`   | ~1 KB   | Plays a short melody on the sound card                       |
-| `plasma` | ~3 KB   | Full-screen animated plasma at 60 fps, with techno music    |
+| `plasma` | ~5 KB   | Plasma + bouncing 3D FreeBSD orb at 60 fps, techno music    |
 
 The goal is to understand what really happens between a program and the
 operating system, with nothing hidden.
@@ -203,7 +203,7 @@ flowchart TD
     F --> G{fork}
     G -->|child| M[music loop: synthesize + write to /dev/dsp]
     G -->|parent| H{15 s elapsed?}
-    H -->|no| I[draw next frame in the hidden buffer]
+    H -->|no| I[draw plasma + orb in the hidden buffer]
     I --> J[ask for a page flip at next vblank]
     J --> K[wait for the flip-done event]
     K --> H
@@ -368,6 +368,128 @@ two tables (`xa`, `xb`), terms that depend only on `y` once per line, so
 the innermost loop (`pixloop`) only does table lookups, additions and one
 memory write.
 
+### The bouncing FreeBSD orb
+
+On top of the plasma, the program draws the FreeBSD logo, the red orb
+with two horns, as a 3D object that rocks from side to side and bounces
+in time with the music. (The FreeBSD logo is a trademark of the FreeBSD
+Foundation; it is used here for a non-commercial, educational demo.)
+
+**A model made of spheres.** Real 3D engines use triangles, which needs
+a lot of code. A sphere is much simpler: seen from the front, it covers
+a disc on the screen, and for each pixel of that disc we can compute the
+surface directly. So the orb is built only from spheres:
+
+- the body is one sphere of radius 1;
+- each horn is a chain of 48 small spheres along a curve, getting
+  thinner toward the tip. They overlap so much that the chain looks like
+  one smooth, curved cone.
+
+```mermaid
+flowchart LR
+    subgraph "model (built once, mkorb)"
+        B["body: 1 sphere"]
+        H["2 horns: 2 x 48 spheres<br/>along P(u) = B + uD + u²C"]
+    end
+    subgraph "every frame (orb)"
+        R["rotate around<br/>the vertical axis"] --> P["project to the screen<br/>(x, y scaled by radius)"]
+        P --> D["for each pixel of each disc:<br/>depth and normal"]
+        D --> Z{"nearer than<br/>zbuf?"}
+        Z -->|yes| S["shade: red + light<br/>write pixel, update zbuf"]
+    end
+    B --> R
+    H --> R
+```
+
+The horn curve is `P(u) = B + u·D + u²·C` for `u` from 0 to 1: `B` is the
+base on the upper body, `D` points outward, and `C` (multiplied by `u²`,
+so it matters more near the tip) curls the tip upward. The left horn is
+the right one with `x` negated. `mkorb` computes all 97 spheres at start
+with *packed* SSE instructions: one 128-bit register holds the 4 floats
+`(x, y, z, radius)` and `mulps`/`addps` compute all 4 at once.
+
+**Rotation.** To make the orb rock, each sphere centre is rotated around
+the vertical (y) axis by an angle `a` that swings back and forth:
+
+```
+x' = x·cos(a) + z·sin(a)
+z' = z·cos(a) - x·sin(a)        (y does not change)
+```
+
+**Drawing a sphere (an "impostor").** The projected sphere has a centre
+`(cx, cy)` and a radius `r` in pixels. For a pixel `(x, y)` in the
+square around it:
+
+```
+nx = (x - cx) / r,   ny = (cy - y) / r      (screen y goes down)
+if nx² + ny² >= 1: the pixel is outside the disc
+nz = sqrt(1 - nx² - ny²)
+```
+
+`(nx, ny, nz)` is the *normal*: the direction the surface faces at that
+pixel, which is all the lighting needs. `nz` also tells how far the
+surface sticks out toward us, so the depth of that point is
+`z_centre + radius · nz`.
+
+**Depth buffer.** Where a horn enters the body, some pixels belong to
+both. The *depth buffer* (`zbuf`) stores, for each pixel, the depth of
+the nearest surface drawn so far. A new pixel is written only if it is
+nearer; that way spheres hide each other correctly whatever order they
+are drawn in. It only covers a square around the orb, and is reset to
+minus infinity each frame.
+
+**Lighting.** The colour of a pixel combines three effects:
+
+| Effect     | Formula                      | Looks like                          |
+|------------|------------------------------|-------------------------------------|
+| diffuse    | `max(0, n · L)`              | bright side facing the light        |
+| specular   | `max(0, n · H)^32`           | small shiny white spot              |
+| rim        | `(1 - nz)²`, left side only  | white glassy edge, as in the logo   |
+
+`L` is the direction of the light (upper left, in front), `H` is half-way
+between `L` and the direction of the viewer, and `n · L` is the dot
+product `nx·Lx + ny·Ly + nz·Lz`: 1 when the surface faces the light, 0
+when it is side-on. Raising a number between 0 and 1 to the power 32
+(five squarings) keeps only values very close to 1, which makes the
+highlight small and sharp.
+
+Blue, green and red are computed together in one SSE register, then
+`cvtps2dq`, `packssdw` and `packuswb` convert the 4 floats to 4 bytes.
+The last one *saturates*: anything above 255 becomes 255, so no `if` is
+needed to keep colours in range.
+
+**Bouncing.** The height follows a parabola, `h = 4p(1 - p)` where `p`
+goes from 0 to 1 during one bounce: 0 on the floor, 1 at the top, and
+the orb slows down near the top like a thrown ball. One bounce lasts two
+beats of the music (937.5 ms), so the orb lands on every other kick
+drum. Meanwhile it drifts left and right with a slow sine.
+
+**Squash, like a rubber ball.** Around each landing, while `h < 0.15`,
+the orb is considered in contact with the floor and gets squashed by
+`s = (0.15 - h) / 0.15`, which grows from 0 to 1 at the impact and back
+to 0: its height is multiplied by `1 - 0.3s` and its width by
+`1 + 0.15s` (roughly keeping its volume). The flight height uses
+`(h - 0.15) / 0.15`, clamped at 0, so the orb touches the floor exactly
+when the squash starts, and its centre is lowered so its bottom stays
+on the floor. In practice the contact lasts about 75 ms, 4 or 5 frames.
+
+Squashing is done at projection time: every sphere gets a horizontal
+radius and a vertical radius, so it is drawn as an ellipse, and its
+centre offset from the orb centre is scaled the same way. The normal is
+still computed as for a sphere, which is not exactly right for an
+ellipse but invisible for such a small, quick deformation.
+
+**Shadow.** An ellipse on the floor, smaller when the orb is high. It is
+drawn with *dithering*: every other pixel, in a checkerboard pattern, is
+set to black, which the eye sees as 50% darker. A real 50% darkening
+would need to read each pixel back from the framebuffer first, and
+reading graphics memory from the CPU is very slow (it is mapped
+*write-combined*: writes are batched and fast, reads are not cached).
+
+**Cost.** At 1920x1080, plasma plus orb take about 5 ms per frame, a
+third of the 16.7 ms available at 60 Hz (measured: 4.4 s of CPU time for
+a 15 s run, 901 page flips).
+
 ### Music in a second process
 
 Producing sound and drawing frames must happen at the same time, but
@@ -498,6 +620,23 @@ NumPy. For the current version: peak -2 dBFS (decibels below the maximum
 value), average (RMS) level -9.9 dBFS, and 86% of the energy below
 120 Hz.
 
+## Test builds
+
+Two test versions of `plasma` let you check its output without a
+screen or sound card. They are built from the same source with a
+preprocessor flag that adds a few lines at the start of the program:
+
+- `make plasma-audio.raw` (`-DDUMP_AUDIO`) writes the 15 s of music to
+  a file, see the synthesizer section.
+- `make plasma-frames.raw` (`-DDUMP_FRAMES`) draws 8 frames at
+  1280x720, 117 ms apart (`DUMP_N`, `DUMP_DT` in `plasma.S`; set
+  `DUMP_DT` to 12 to see the squash frame by frame), into memory instead of the screen and writes
+  them to a file. To turn them into images:
+
+  ```sh
+  magick -size 1280x720 -depth 8 bgra:plasma-frames.raw -alpha off frame-%d.png
+  ```
+
 ## Things to try
 
 - Change `DURATION_MS`, or the shifts in the plasma formula (`shr $2`,
@@ -505,6 +644,9 @@ value), average (RMS) level -9.9 dBFS, and 86% of the energy below
 - Change the palette phases (`85`, `170`) or speeds for other colors.
 - Change the `chords` table (the comments show which note is which) to
   write another song.
+- Change the horn curve (`v_hornb`, `v_hornd`, `v_hornc`) to make other
+  horns, and check the result with `make plasma-frames.raw`.
+- Make the orb stretch a little vertically while it falls fast.
 - Make the screen flash on each kick drum: the beat is every
   4 × 5625 samples = 469 ms.
 

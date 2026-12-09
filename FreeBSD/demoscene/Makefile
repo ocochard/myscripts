@@ -27,8 +27,18 @@ plasma-audio.raw: plasma.S drmdefs.h
 	brandelf -t FreeBSD plasma-dump
 	./plasma-dump
 
+# Test build: render DUMP_N frames (see plasma.S) at 1280x720 to
+# plasma-frames.raw (BGRX), e.g. to view them with ImageMagick:
+# `magick -size 1280x720 -depth 8 bgra:plasma-frames.raw frame-%d.png`
+plasma-frames.raw: plasma.S drmdefs.h
+	${CC} -DDUMP_FRAMES -c -o plasma-frames.o plasma.S
+	${LD} -static -nostdlib -e _start -s -N -o plasma-frames plasma-frames.o
+	brandelf -t FreeBSD plasma-frames
+	./plasma-frames
+
 clean:
 	rm -f ${PROGS} ${PROGS:=.o} drmdefs drmdefs.h
 	rm -f plasma-dump plasma-dump.o plasma-audio.raw
+	rm -f plasma-frames plasma-frames.o plasma-frames.raw
 
 .PHONY: all clean
