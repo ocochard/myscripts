@@ -11,10 +11,14 @@ written in assembly without any library, not even the C library:
 | Program  | Size    | What it does                                                 |
 |----------|---------|--------------------------------------------------------------|
 | `tone`   | ~1 KB   | Plays a short melody on the sound card                       |
-| `demo`   | ~20 KB  | 8 effects (plasma, 3D orb, scroller, tunnel, rotozoomer, glenz, voxel, dots, fire), techno music, 60 fps |
+| `demo`   | ~20 KB  | 9 effects (plasma, 3D orb, scroller, tunnel, rotozoomer, glenz, voxel, dots, fire), techno music, 60 fps |
 
 The goal is to understand what really happens between a program and the
 operating system, with nothing hidden.
+
+Watch it on YouTube (1080p, 60 fps, recorded with `make demo.mp4`):
+
+[![The demo on YouTube](https://img.youtube.com/vi/Jrxtq4Ak2sw/hqdefault.jpg)](https://youtu.be/Jrxtq4Ak2sw)
 
 ## Building and running
 
@@ -1031,7 +1035,8 @@ preprocessor flag that adds a few lines at the start of the program:
 ### The demo as a video file
 
 `make demo.mp4` renders the whole demo offline into a video file, for
-example to share it or watch it on a machine without FreeBSD:
+example to share it or watch it on a machine without FreeBSD (this is
+how the [YouTube video](https://youtu.be/Jrxtq4Ak2sw) was made):
 1920x1080 at 60 frames per second, H.264 video and AAC audio (it needs
 the `multimedia/ffmpeg` package). It takes about a minute on a Ryzen 7
 7735HS and gives a file of about 160 MB.
