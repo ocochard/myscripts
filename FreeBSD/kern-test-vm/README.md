@@ -21,6 +21,19 @@ Lessons, on top of frr-topotest-vm's:
   counted as a keypress and parked the loader at OK.
 - Results go to /root/results in the image as well as to the console;
   the console capture lost everything on the first boots.
+- The console logger needs stty and cat on one open of the nmdm B side
+  (ttydev_open() resets termios when the tty had no opener); with two
+  opens the log stopped at "Trying to mount root" and a panic was lost.
+  The echoing tty also slowed the guest: 1340 against 8999 lagg
+  up/destroy cycles in 180 s (2026-12-09).
+- A panic in run.sh shows as bhyve exit 0 (reboot) with no results: set
+  debug.debugger_on_panic=0 and kern.panic_reboot_wait_time=0 in run.sh
+  so the guest does not sit in ddb until the 600 s timeout. bootvm.sh
+  fscks the image, since a panic leaves the root unclean.
+- No modules are installed: compile needed drivers in with a config
+  such as "include GENERIC / ident LAGGTEST / device lagg".
+- Example of a forced race A/B (fault-injection sysctl, if_lagg):
+  ../docs/if_purgeaddrs_uaf.md.
 
 First used 2026-10-10 for the sendfile(2) fixes of the freebsd-src
 `cbmc` branch (sendfile_test A/B).

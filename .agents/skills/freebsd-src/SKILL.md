@@ -55,6 +55,18 @@ The code:
    so each design variant and each reviewer suggestion can be measured
    A/B in minutes before any hardware test. Example:
    FreeBSD/docs/linuxkpi_fault_repro/.
+   For a race that fails 1 run in N, do not rely on natural stress:
+   add a test-only fault injection (a sysctl that sleeps with the
+   lock held, then takes the error path) to make the bad interleaving
+   happen every time, and A/B base+inject against fix+inject. Check
+   for reference leaks too (`vmstat -m` InUse before and after).
+   Keep the injection out of the patch. (if_purgeaddrs UAF: 1 in 50
+   CI runs, 0 hits in 180 s of natural stress, panic on round 1 with
+   the injection.)
+   When the user calls a failure a recent regression, `git blame` the
+   faulting lines before hunting a culprit. If the code is years old,
+   the change is in timing or test exposure: report that, and look
+   for the culprit in what changed the window, not in the buggy code.
 2. Before handing over, the PR branch holds the tested commit, already
    rebased on the current freebsd/main, and the hand-off shows
    `git range-diff <tested>~1..<tested> <branch>~1..<branch>` (must show

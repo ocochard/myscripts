@@ -692,6 +692,18 @@ Convert time zone, with 06:15 UTC to hours in Los Angeles:
 TZ=UTC date -z America/Los_Angeles -j 0615
 ```
 
+### Laptop screen off (black)
+
+From the console or over ssh, set the panel brightness to 0 with backlight(8).
+Pick the device in `/dev/backlight/` (here amdgpu):
+```
+ls /dev/backlight/
+backlight -f amdgpu_bl00 0     # black
+backlight -f amdgpu_bl00 100   # back on
+```
+Tested on an AMD OLED laptop, where 0 is fully black.
+The panel and GPU display output stay powered: it is not a DPMS off.
+
 # iPXE boot backup
 
 ```

@@ -24,6 +24,7 @@ KNAME=${1:-kernel}
 
 # Pick the kernel for this boot.
 MD=$(mdconfig -a -t vnode -f "$IMG")
+fsck_ufs -y "/dev/${MD}p2" >/dev/null 2>&1 || true
 MNT=$(mktemp -d /tmp/kvm.XXXXXX)
 mount "/dev/${MD}p2" "$MNT"
 [ -f "$MNT/boot/$KNAME/kernel" ] || { echo "no kernel $KNAME" >&2; umount "$MNT"; mdconfig -du "$MD"; exit 1; }
@@ -42,8 +43,10 @@ bhyvectl --destroy --vm="$VM" 2>/dev/null || true
 # loader at its OK prompt.  See ../frr-topotest-vm/runvm.sh.
 timeout 1 cat "/dev/nmdm-$VM-B" >/dev/null 2>&1 || true
 ( stty -f "/dev/nmdm-$VM-B" raw -echo 2>/dev/null || true ) &
-( stty -f "/dev/nmdm-$VM-B" raw -echo 2>/dev/null
-  cat "/dev/nmdm-$VM-B" >"$LOG" ) &
+# stty and cat share ONE open of the B side: a tty with no opener resets
+# its termios on the next open (ttydev_open()), so a separate stty left
+# cat on an icanon tty and the log stopped at "Trying to mount root".
+( ( stty raw -echo 2>/dev/null; exec cat ) < "/dev/nmdm-$VM-B" >"$LOG" ) &
 LOGPID=$!
 rc=0
 timeout 600 bhyve -c "$CPUS" -m "$MEM" -A -H -P -u \
@@ -55,8 +58,11 @@ bhyvectl --destroy --vm="$VM" 2>/dev/null || true
 sleep 1
 pkill -P "$LOGPID" 2>/dev/null || true
 kill "$LOGPID" 2>/dev/null || true
-echo "==> bhyve exit $rc, console log $LOG"
+echo "==> bhyve exit $rc (0: guest rebooted, e.g. panic; 1: poweroff)," \
+    "console log $LOG"
 MD=$(mdconfig -a -t vnode -f "$IMG")
+# A guest panic leaves the root unclean, and an unclean UFS refuses rw.
+fsck_ufs -y "/dev/${MD}p2" >/dev/null 2>&1 || true
 MNT=$(mktemp -d /tmp/kvm.XXXXXX)
 mount -o ro "/dev/${MD}p2" "$MNT"
 cat "$MNT/root/results" 2>/dev/null || echo "==> no /root/results: the test did not run"
