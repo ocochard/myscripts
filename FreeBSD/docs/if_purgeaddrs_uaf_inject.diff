@@ -1,0 +1,28 @@
+diff --git sys/netinet/in.c sys/netinet/in.c
+index 7ebcdf993d26..be1ce3136592 100644
+--- sys/netinet/in.c
++++ sys/netinet/in.c
+@@ -92,6 +92,10 @@ SYSCTL_INT(_net_inet_ip, OID_AUTO, no_same_prefix, CTLFLAG_VNET | CTLFLAG_RW,
+ 	&VNET_NAME(nosameprefix), 0,
+ 	"Refuse to create same prefixes on different interfaces");
+ 
++static int aifaddr_fail_ms;	/* TEST ONLY: fault injection */
++SYSCTL_INT(_net_inet_ip, OID_AUTO, test_aifaddr_fail_ms, CTLFLAG_RW,
++    &aifaddr_fail_ms, 0, "Sleep then fail SIOCAIFADDR after linking");
++
+ VNET_DEFINE_STATIC(bool, broadcast_lowest);
+ #define	V_broadcast_lowest		VNET(broadcast_lowest)
+ SYSCTL_BOOL(_net_inet_ip, OID_AUTO, broadcast_lowest, CTLFLAG_VNET | CTLFLAG_RW,
+@@ -653,6 +657,12 @@ in_aifaddr_ioctl(u_long cmd, caddr_t data, struct ifnet *ifp, struct ucred *cred
+ 	CK_LIST_INSERT_HEAD(INADDR_HASH(ia->ia_addr.sin_addr.s_addr), ia,
+ 	    ia_hash);
+ 
++	if (aifaddr_fail_ms > 0) {
++		pause("aifail", MAX(1, aifaddr_fail_ms * hz / 1000));
++		error = ENXIO;
++		goto fail1;
++	}
++
+ 	/*
+ 	 * Give the interface a chance to initialize
+ 	 * if this is its first address,
