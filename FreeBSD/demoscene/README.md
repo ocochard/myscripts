@@ -511,7 +511,8 @@ with the scenes too (see the song structure in the synthesizer section):
 | 48.75 - 60    | 26-31 | voxel landscape                                        |
 | 60 - 71.25    | 32-37 | dot morph                                              |
 | 71.25 - 78.75 | 38-41 | fire, fade to black in the last second                 |
-| 0 - about 28  |       | sine scroller with the greetings, on top                |
+| 0 - about 25  |       | sine scroller with the greetings, high, on top          |
+| 33.75 - about 66 | 18-35 | second scroller about the effects, low, on top     |
 
 ```mermaid
 gantt
@@ -547,6 +548,12 @@ That is what lets the test build jump straight to any moment
 A *scroller* is text moving across the screen, the classic way for a
 demo to send greetings to other groups. A *sine* scroller also waves up
 and down.
+
+There are two: the greetings (`text`) from the start, high on the
+screen in red and white, and a second one about the effects (`text2`)
+from the rotozoomer on, low on the screen in yellow and white. `scroll`
+sets the text, start time, height and colours of each, and calls the
+same drawing routine, `scroller`, for both.
 
 **The font.** The letters come from `terminus-b32.fnt`, one of the console
 fonts of FreeBSD. `mkfont.c` reads that file at build time and writes
@@ -584,7 +591,8 @@ it changes from one column to the next, the letters bend, they are not
 just moved as blocks.
 
 **Colors and shadow.** Each glyph row has its own color, computed per
-frame in `rowcol` (red with white bands that move down the letters). Each
+frame in `rowcol` (red or yellow, with white bands that move down the
+letters). Each
 pixel also gets a black shadow 2 `scl` pixels below and to the right,
 written *before* the pixel itself. The columns are drawn left to right,
 so the shadow of column `x` lands on column `x + 2 scl` before that
@@ -1011,8 +1019,8 @@ preprocessor flag that adds a few lines at the start of the program:
 - Make the orb stretch a little vertically while it falls fast.
 - Make the plasma flash on each kick drum: the beat is every
   4 × 5625 samples = 469 ms (the tunnel already flashes on each bar).
-- Change the scroller `text` (upper case only: the font has ASCII 32 to
-  95), or its wave in `scroll`.
+- Change the scroller texts `text` and `text2` (upper case only: the
+  font has ASCII 32 to 95), or the wave in `scroller`.
 - Replace the tunnel texture `u xor v` by another pattern that repeats
   every 256 texels, such as a checkerboard `(u ^ v) & 0x20`.
 - Change the order or length of the scenes (`T_ROTO`, `T_GLENZ`...) and

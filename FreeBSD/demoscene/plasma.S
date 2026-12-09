@@ -1081,6 +1081,36 @@ mkhorn:
  * lands on column x + 2 scl before that column's own text: the text wins.
  */
 scroll:
+	lea	text(%rip), %rax		/* 1: greetings, from t = 0, */
+	mov	%rax, sctext(%rip)		/* high, red and white */
+	movl	$textlen, sclen(%rip)
+	movl	$0, sct0(%rip)
+	mov	height(%rip), %eax
+	xor	%edx, %edx
+	mov	$5, %ecx
+	div	%ecx
+	mov	%eax, ybase(%rip)		/* top at h / 5 */
+	movl	$0, sccol(%rip)
+	call	scroller
+	cmpl	$T_ROTO, t(%rip)		/* 2: from the rotozoomer on, */
+	jb	1f				/* low, yellow and white */
+	lea	text2(%rip), %rax
+	mov	%rax, sctext(%rip)
+	movl	$text2len, sclen(%rip)
+	movl	$T_ROTO, sct0(%rip)
+	mov	height(%rip), %eax
+	imul	$2, %eax
+	xor	%edx, %edx
+	mov	$3, %ecx
+	div	%ecx
+	mov	%eax, ybase(%rip)		/* top at 2h / 3 */
+	movl	$1, sccol(%rip)
+	jmp	scroller
+1:	ret
+
+/* One scroller: text sctext (sclen characters) starting at time sct0,
+ * top of the wave at ybase, colours sccol. */
+scroller:
 	mov	height(%rip), %eax		/* scl = max(1, height / 360) */
 	xor	%edx, %edx
 	mov	$360, %ecx
@@ -1090,8 +1120,8 @@ scroll:
 	inc	%eax
 1:	mov	%eax, scl(%rip)
 
-	lea	sintab(%rip), %rsi		/* rowcol[r]: R = 255, G = B = */
-	lea	rowcol(%rip), %rdi		/* S[8r - t/4] */
+	lea	sintab(%rip), %rsi		/* rowcol[r], with v = */
+	lea	rowcol(%rip), %rdi		/* S[8r - t/4]: */
 	xor	%ecx, %ecx
 2:	mov	t(%rip), %eax
 	shr	$2, %eax
@@ -1099,27 +1129,32 @@ scroll:
 	lea	(%rax,%rcx,8), %eax
 	movzbl	%al, %eax
 	movzbl	(%rsi,%rax), %eax
-	mov	%eax, %edx
+	cmpl	$0, sccol(%rip)
+	jne	3f
+	mov	%eax, %edx			/* (255, v, v): red to white */
 	shl	$8, %edx
 	or	%edx, %eax
 	or	$0xff0000, %eax
-	mov	%eax, (%rdi,%rcx,4)
+	jmp	4f
+3:	mov	%eax, %edx			/* (255, 192 + v / 4, v): */
+	shr	$2, %edx			/* yellow to white */
+	add	$192, %edx
+	shl	$8, %edx
+	or	%edx, %eax
+	or	$0xff0000, %eax
+4:	mov	%eax, (%rdi,%rcx,4)
 	inc	%ecx
 	cmp	$32, %ecx
 	jb	2b
 
-	mov	t(%rip), %eax			/* sxoff = t * scl / 6 - width: */
-	imul	scl(%rip), %eax			/* the text starts off-screen */
-	xor	%edx, %edx			/* on the right */
+	mov	t(%rip), %eax			/* sxoff = (t - t0) scl / 6 - w: */
+	sub	sct0(%rip), %eax		/* the text starts off-screen */
+	imul	scl(%rip), %eax			/* on the right */
+	xor	%edx, %edx
 	mov	$6, %ecx
 	div	%ecx
 	sub	width(%rip), %eax
 	mov	%eax, sxoff(%rip)
-	mov	height(%rip), %eax		/* ybase = height / 5 */
-	xor	%edx, %edx
-	mov	$5, %ecx
-	div	%ecx
-	mov	%eax, ybase(%rip)
 	mov	dumb+drm_mode_create_dumb_pitch(%rip), %r8d
 	mov	scl(%rip), %r14d
 	imul	%r8d, %r14d			/* r14 = one glyph row: scl lines */
@@ -1139,7 +1174,7 @@ scol:
 	shl	$4, %ebp
 	xor	%edx, %edx
 	div	%ebp
-	cmp	$textlen, %eax
+	cmp	sclen(%rip), %eax
 	jae	sdone				/* past the end of the text */
 	mov	%eax, %r12d
 	mov	%edx, %eax			/* glyph column = rest / scl */
@@ -1147,7 +1182,7 @@ scol:
 	divl	scl(%rip)
 	mov	$15, %r11d			/* its bit: 15 = leftmost */
 	sub	%eax, %r11d
-	lea	text(%rip), %r9			/* r9 = glyph of the character */
+	mov	sctext(%rip), %r9		/* r9 = glyph of the character */
 	movzbl	(%r9,%r12), %eax
 	sub	$32, %eax
 	shl	$6, %eax			/* 32 rows of 2 bytes */
@@ -3471,6 +3506,13 @@ text:	.ascii	"GREETINGS FROM FREEBSD!    100% X86-64 ASSEMBLY, NO LIBC, "
 	.ascii	"SRC, PORTS AND DOC COMMITTERS, THE FREEBSD FOUNDATION "
 	.ascii	"AND BEASTIE...    THE POWER TO SERVE!"
 	.set	textlen, . - text
+text2:	.ascii	"STILL HERE? THIS PART IS A ROTOZOOMER, GLENZ VECTORS, A VOXEL "
+	.ascii	"LANDSCAPE, A DOT MORPH AND A FIRE...    EVERY PIXEL IS "
+	.ascii	"COMPUTED BY THE CPU INTO DRM DUMB BUFFERS AND FLIPPED ON "
+	.ascii	"VSYNC, WHILE A FORKED CHILD SYNTHESIZES THE MUSIC FOR "
+	.ascii	"/DEV/DSP...    READ THE SOURCE, CHANGE A NUMBER, BREAK IT, "
+	.ascii	"LEARN!"
+	.set	text2len, . - text2
 
 /* 16x32 glyphs of ASCII 32..95, 32 rows of 16 bits (bit 15 = left). */
 	.p2align 1
@@ -3539,6 +3581,11 @@ zbuf:	.space	4 * ZMAX * ZMAX
 scl:	.space	4
 sxoff:	.space	4
 ybase:	.space	4
+sclen:	.space	4
+sct0:	.space	4
+sccol:	.space	4
+	.p2align 3
+sctext:	.space	8
 shoffx:	.space	4
 ta:	.space	4
 tw:	.space	4
