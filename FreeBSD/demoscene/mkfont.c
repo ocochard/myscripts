@@ -1,7 +1,7 @@
 /*
  * Extract ASCII 32..95 (space to underscore: digits, upper case letters,
  * punctuation) from a FreeBSD vt(4) font file and print it as assembler
- * data for plasma.S: one .short per glyph row, bit 15 = leftmost pixel.
+ * data for demo.S: one .short per glyph row, bit 15 = leftmost pixel.
  *
  * File format (sys/sys/font.h, all big-endian): a 32-byte header with the
  * glyph size and counts, the glyph bitmaps, then the character maps, each

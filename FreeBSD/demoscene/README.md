@@ -11,7 +11,7 @@ written in assembly without any library, not even the C library:
 | Program  | Size    | What it does                                                 |
 |----------|---------|--------------------------------------------------------------|
 | `tone`   | ~1 KB   | Plays a short melody on the sound card                       |
-| `plasma` | ~18 KB  | 8 effects (plasma, 3D orb, scroller, tunnel, rotozoomer, glenz, voxel, dots, fire), techno music, 60 fps |
+| `demo`   | ~20 KB  | 8 effects (plasma, 3D orb, scroller, tunnel, rotozoomer, glenz, voxel, dots, fire), techno music, 60 fps |
 
 The goal is to understand what really happens between a program and the
 operating system, with nothing hidden.
@@ -19,18 +19,18 @@ operating system, with nothing hidden.
 ## Building and running
 
 ```sh
-make            # builds tone and plasma
+make            # builds tone and demo
 ./tone          # plays 3 seconds of sound
 ```
 
-`plasma` takes over the screen, so it cannot run inside a graphical
+`demo` takes over the screen, so it cannot run inside a graphical
 session (X11 or Wayland). Switch to a text console first:
 
 1. Press Ctrl+Alt+F1 and log in.
-2. `cd` to this directory and run `./plasma`. It lasts 79 seconds.
+2. `cd` to this directory and run `./demo`. It lasts 79 seconds.
 3. Press Ctrl+Alt+F9 (or whichever VT your X server uses) to get back.
 
-Building `plasma` needs the `graphics/libdrm` package, but only for its
+Building `demo` needs the `graphics/libdrm` package, but only for its
 header files: the program itself never uses the library. The scroller
 font is extracted at build time from a console font of the base system,
 `/usr/share/vt/fonts/terminus-b32.fnt`.
@@ -86,7 +86,7 @@ FreeBSD sets to zero so that no kernel data leaks to the program (see
 and `rsi` still hold the arguments we passed. So a value that must
 survive a system call goes in `rbx`, `rbp`, `r12`-`r15`, or in memory.
 
-The synthesizer in `plasma` had a bug of exactly this kind: it loaded
+The synthesizer in `demo` had a bug of exactly this kind: it loaded
 the address of the sine table into `rsi` once, but the `write` call that
 sends each chunk of sound puts the buffer address in `rsi`. From the
 second chunk on, the kick drum read audio samples instead of sine values.
@@ -191,7 +191,7 @@ set). Then `(A xor edx) - edx` equals A when edx = 0, and -A when
 edx = -1 (this is how two's complement negation works: flip the bits,
 add one).
 
-## `plasma`: graphics, vsync and music
+## `demo`: graphics, vsync and music
 
 ### The big picture
 
@@ -259,7 +259,7 @@ memory for the tunnel tables and the 8-bit picture of the later scenes.
 
 The numbers in the first column are also the program's **exit status**
 when that step fails (see the `try` and `drm` macros at the top of
-`plasma.S`). For example `./plasma; echo $?` printing `13` means
+`demo.S`). For example `./demo; echo $?` printing `13` means
 `SETCRTC` was refused, usually because X still owns the display.
 
 ### Where the structure layouts come from
@@ -305,7 +305,7 @@ between two screen refreshes. The kernel sends an event on
 
 ```mermaid
 sequenceDiagram
-    participant P as plasma
+    participant P as demo
     participant K as kernel (DRM)
     participant S as screen
     Note over S: shows buffer 0
@@ -557,7 +557,7 @@ same drawing routine, `scroller`, for both.
 
 **The font.** The letters come from `terminus-b32.fnt`, one of the console
 fonts of FreeBSD. `mkfont.c` reads that file at build time and writes
-`font.h`, which `plasma.S` includes: for each character from space
+`font.h`, which `demo.S` includes: for each character from space
 (ASCII 32) to `_` (ASCII 95), 32 rows of 16 bits, one bit per pixel. So
 the font covers digits, upper case letters and punctuation, and costs
 64 × 32 × 2 = 4 KB.
@@ -988,9 +988,9 @@ flowchart LR
     S2 --> OUT["16-bit sample"]
 ```
 
-**Checking the result.** `make plasma-audio.raw` builds a test version
-of `plasma` (assembled with `-DDUMP_AUDIO`) that skips the video and
-writes the music to the file `plasma-audio.raw` (48 kHz, signed 16-bit,
+**Checking the result.** `make demo-audio.raw` builds a test version
+of `demo` (assembled with `-DDUMP_AUDIO`) that skips the video and
+writes the music to the file `demo-audio.raw` (48 kHz, signed 16-bit,
 mono) instead of the sound card. This lets you measure what the program
 really produces, for example its peak level and how its energy is spread
 across frequencies, with any audio tool or a few lines of Python and
@@ -1000,13 +1000,13 @@ value), average (RMS) level -9.9 dBFS, and 86% of the energy below
 
 ## Test builds
 
-Two test versions of `plasma` let you check its output without a
+Two test versions of `demo` let you check its output without a
 screen or sound card. They are built from the same source with a
 preprocessor flag that adds a few lines at the start of the program:
 
-- `make plasma-audio.raw` (`-DDUMP_AUDIO`) writes the 78.75 s of music to
+- `make demo-audio.raw` (`-DDUMP_AUDIO`) writes the 78.75 s of music to
   a file, see the synthesizer section.
-- `make plasma-frames.raw` (`-DDUMP_FRAMES`) draws 8 frames at
+- `make demo-frames.raw` (`-DDUMP_FRAMES`) draws 8 frames at
   1280x720, 117 ms apart, into memory instead of the screen and writes
   them to a file. `DUMP_FLAGS` can change the number of frames
   (`DUMP_N`), the time between them (`DUMP_DT`, 12 to see the squash
@@ -1015,9 +1015,9 @@ preprocessor flag that adds a few lines at the start of the program:
   images:
 
   ```sh
-  rm -f plasma-frames.raw
-  make plasma-frames.raw DUMP_FLAGS="-DDUMP_T0=49500 -DDUMP_N=4 -DDUMP_DT=1700"
-  magick -size 1280x720 -depth 8 bgra:plasma-frames.raw -alpha off frame-%d.png
+  rm -f demo-frames.raw
+  make demo-frames.raw DUMP_FLAGS="-DDUMP_T0=49500 -DDUMP_N=4 -DDUMP_DT=1700"
+  magick -size 1280x720 -depth 8 bgra:demo-frames.raw -alpha off frame-%d.png
   ```
 
 ## Things to try
@@ -1028,7 +1028,7 @@ preprocessor flag that adds a few lines at the start of the program:
 - Change the `chords` table (the comments show which note is which) to
   write another song.
 - Change the horn curve (`v_hornb`, `v_hornd`, `v_hornc`) to make other
-  horns, and check the result with `make plasma-frames.raw`.
+  horns, and check the result with `make demo-frames.raw`.
 - Make the orb stretch a little vertically while it falls fast.
 - Make the plasma flash on each kick drum: the beat is every
   4 × 5625 samples = 469 ms (the tunnel already flashes on each bar).

@@ -1,5 +1,5 @@
 /*
- * plasma: freestanding FreeBSD/amd64 intro, no libc, no libdrm.
+ * demo: freestanding FreeBSD/amd64 intro, no libc, no libdrm.
  *
  * Video: picks the first connected connector and its first (preferred)
  * mode, creates two 32 bpp dumb buffers, mmaps them and sets one on the
@@ -3479,10 +3479,10 @@ mdone:
 card:	.asciz	"/dev/dri/card0"
 dsp:	.asciz	"/dev/dsp"
 #ifdef DUMP_AUDIO
-dumpfile: .asciz "plasma-audio.raw"
+dumpfile: .asciz "demo-audio.raw"
 #endif
 #ifdef DUMP_FRAMES
-framefile: .asciz "plasma-frames.raw"
+framefile: .asciz "demo-frames.raw"
 #endif
 	.p2align 2
 c128:	.long	128

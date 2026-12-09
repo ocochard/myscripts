@@ -1,5 +1,5 @@
 # BSD make. Freestanding static ELFs, no libc.
-PROGS=	tone plasma
+PROGS=	tone demo
 
 all: ${PROGS}
 
@@ -14,7 +14,7 @@ font.h: mkfont.c
 	${CC} -o mkfont mkfont.c
 	./mkfont ${FONT} > font.h
 
-plasma: drmdefs.h font.h
+demo: drmdefs.h font.h
 
 .for p in ${PROGS}
 ${p}: ${p}.S
@@ -24,27 +24,27 @@ ${p}: ${p}.S
 	@ls -l ${p}
 .endfor
 
-# Test build: render the music to plasma-audio.raw (48 kHz, s16le, mono)
+# Test build: render the music to demo-audio.raw (48 kHz, s16le, mono)
 # instead of playing it, e.g. to inspect it or play it with
-# `play -t raw -r 48000 -e signed -b 16 -c 1 plasma-audio.raw`.
-plasma-audio.raw: plasma.S drmdefs.h font.h
-	${CC} -DDUMP_AUDIO -c -o plasma-dump.o plasma.S
-	${LD} -static -nostdlib -e _start -s -N -o plasma-dump plasma-dump.o
-	brandelf -t FreeBSD plasma-dump
-	./plasma-dump
+# `play -t raw -r 48000 -e signed -b 16 -c 1 demo-audio.raw`.
+demo-audio.raw: demo.S drmdefs.h font.h
+	${CC} -DDUMP_AUDIO -c -o demo-dump.o demo.S
+	${LD} -static -nostdlib -e _start -s -N -o demo-dump demo-dump.o
+	brandelf -t FreeBSD demo-dump
+	./demo-dump
 
-# Test build: render DUMP_N frames (see plasma.S) at 1280x720 to
-# plasma-frames.raw (BGRX), e.g. to view them with ImageMagick:
-# `magick -size 1280x720 -depth 8 bgra:plasma-frames.raw frame-%d.png`
-plasma-frames.raw: plasma.S drmdefs.h font.h
-	${CC} -DDUMP_FRAMES ${DUMP_FLAGS} -c -o plasma-frames.o plasma.S
-	${LD} -static -nostdlib -e _start -s -N -o plasma-frames plasma-frames.o
-	brandelf -t FreeBSD plasma-frames
-	./plasma-frames
+# Test build: render DUMP_N frames (see demo.S) at 1280x720 to
+# demo-frames.raw (BGRX), e.g. to view them with ImageMagick:
+# `magick -size 1280x720 -depth 8 bgra:demo-frames.raw frame-%d.png`
+demo-frames.raw: demo.S drmdefs.h font.h
+	${CC} -DDUMP_FRAMES ${DUMP_FLAGS} -c -o demo-frames.o demo.S
+	${LD} -static -nostdlib -e _start -s -N -o demo-frames demo-frames.o
+	brandelf -t FreeBSD demo-frames
+	./demo-frames
 
 clean:
 	rm -f ${PROGS} ${PROGS:=.o} drmdefs drmdefs.h mkfont font.h
-	rm -f plasma-dump plasma-dump.o plasma-audio.raw
-	rm -f plasma-frames plasma-frames.o plasma-frames.raw
+	rm -f demo-dump demo-dump.o demo-audio.raw
+	rm -f demo-frames demo-frames.o demo-frames.raw
 
 .PHONY: all clean

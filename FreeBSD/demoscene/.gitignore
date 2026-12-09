@@ -1,11 +1,11 @@
 tone
-plasma
-plasma-dump
+demo
+demo-dump
 *.o
 drmdefs
 drmdefs.h
-plasma-audio.raw
-plasma-frames
-plasma-frames.raw
+demo-audio.raw
+demo-frames
+demo-frames.raw
 mkfont
 font.h
