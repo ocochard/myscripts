@@ -11,7 +11,7 @@ written in assembly without any library, not even the C library:
 | Program  | Size    | What it does                                                 |
 |----------|---------|--------------------------------------------------------------|
 | `tone`   | ~1 KB   | Plays a short melody on the sound card                       |
-| `plasma` | ~11 KB  | Plasma + bouncing 3D FreeBSD orb, sine scroller, tunnel, techno music, 60 fps |
+| `plasma` | ~18 KB  | 8 effects (plasma, 3D orb, scroller, tunnel, rotozoomer, glenz, voxel, dots, fire), techno music, 60 fps |
 
 The goal is to understand what really happens between a program and the
 operating system, with nothing hidden.
@@ -27,7 +27,7 @@ make            # builds tone and plasma
 session (X11 or Wayland). Switch to a text console first:
 
 1. Press Ctrl+Alt+F1 and log in.
-2. `cd` to this directory and run `./plasma`. It lasts 34 seconds.
+2. `cd` to this directory and run `./plasma`. It lasts 79 seconds.
 3. Press Ctrl+Alt+F9 (or whichever VT your X server uses) to get back.
 
 Building `plasma` needs the `graphics/libdrm` package, but only for its
@@ -204,7 +204,7 @@ flowchart TD
     E --> F[draw first frame, show it]
     F --> G{fork}
     G -->|child| M[music loop: synthesize + write to /dev/dsp]
-    G -->|parent| H{33.75 s elapsed?}
+    G -->|parent| H{78.75 s elapsed?}
     H -->|no| I["draw the scene for time t in the hidden buffer"]
     I --> J[ask for a page flip at next vblank]
     J --> K[wait for the flip-done event]
@@ -253,6 +253,9 @@ and the kernel fills in the answers:
 | 11   | `MAP_DUMB`         | handle                           | offset for `mmap`        |
 | 13   | `SETCRTC`          | CRTC, framebuffer, connector, mode | (display switches)     |
 | 15   | `PAGE_FLIP`        | CRTC, framebuffer, "send event"  | (flip at next vblank)    |
+
+Steps 18 and 19 are not ioctls but the two `mmap` calls that allocate
+memory for the tunnel tables and the 8-bit picture of the later scenes.
 
 The numbers in the first column are also the program's **exit status**
 when that step fails (see the `try` and `drm` macros at the top of
@@ -492,21 +495,52 @@ reading graphics memory from the CPU is very slow (it is mapped
 third of the 16.7 ms available at 60 Hz (measured: 4.4 s of CPU time for
 a 15 s run, 901 page flips).
 
-### Timeline: two scenes and a transition
+### Timeline: the scenes
 
-The music is 4 bars of 16 steps, one bar lasting 1875 ms. All the times
-of the demo are whole bars, so the changes fall on the music:
+A bar of music lasts 1875 ms (16 steps). All the times of the demo are
+whole bars, so every change falls on the music, and the music changes
+with the scenes too (see the song structure in the synthesizer section):
 
 | Time (s)      | Bars  | On screen                                              |
 |---------------|-------|--------------------------------------------------------|
 | 0 - 22.5      | 0-11  | plasma + bouncing orb                                  |
 | 22.5 - 24.4   | 12    | a tunnel opens from its centre over the plasma (iris)  |
-| 24.4 - 33.75  | 13-17 | tunnel alone, flash on each bar, fade to black at the end |
-| all the time  |       | sine scroller with the greetings, on top                |
+| 24.4 - 33.75  | 13-17 | tunnel alone, flash on each bar                        |
+| 33.75 - 41.25 | 18-21 | rotozoomer                                             |
+| 41.25 - 48.75 | 22-25 | glenz vectors                                          |
+| 48.75 - 60    | 26-31 | voxel landscape                                        |
+| 60 - 71.25    | 32-37 | dot morph                                              |
+| 71.25 - 78.75 | 38-41 | fire, fade to black in the last second                 |
+| 0 - about 28  |       | sine scroller with the greetings, on top                |
 
-`scene` picks what to draw for time `t`, and every effect is a function of
-`t` only, never of the previous frame. That is what lets the test build
-jump straight to any moment (`DUMP_T0`).
+```mermaid
+gantt
+    dateFormat X
+    axisFormat %s
+    section Scenes
+    plasma + orb      :0, 12
+    tunnel            :12, 18
+    rotozoomer        :18, 22
+    glenz             :22, 26
+    voxel             :26, 32
+    dots              :32, 38
+    fire              :38, 42
+    section Music
+    full              :0, 18
+    + fast hi-hats    :18, 22
+    breakdown, Dm Bb F C :22, 26
+    full, Dm Bb F C   :26, 32
+    full              :32, 38
+    outro             :38, 42
+```
+
+(The scale is in bars.) Each scene arrives through a transition, see
+below. `scene` picks what to draw for time `t`. Every
+effect is computed from `t` alone, never from the previous frame, except
+the fire, which replays its steps from a fixed starting point (see the
+fire section): either way a given `t` always gives the same picture.
+That is what lets the test build jump straight to any moment
+(`DUMP_T0`).
 
 ### The sine scroller
 
@@ -598,14 +632,212 @@ seamlessly, with large and small squares. Each value indexes a palette of
 
 **Shades.** `spal` holds the 256 colors at 64 brightness levels: level 0
 is black, 32 the color itself, 63 nearly white. Each frame, `shmap`
-shifts the level of every pixel at once:
-
-- a flash on each bar (the first one to white), fading in about 200 ms,
-- the fade to black during the last second.
+shifts the level of every pixel at once, for
+a flash on each bar (the first one to white), fading in about 200 ms.
 
 **The iris.** During bar 12 the tunnel is drawn on top of the plasma, but
 only for pixels whose distance `dq` is below a radius that grows with
 time; a thin white ring marks the edge. Pixels outside keep the plasma.
+
+### Palettes and fades
+
+Some transitions fade a scene to black, and the demo ends with a fade.
+Changing the brightness of 2 million pixels each frame would cost time,
+so the later scenes draw *colour numbers* instead of colours: one byte
+per pixel in `ibuf`, an index into a 256-entry palette. Then:
+
+- `fadelvl` gives the brightness level: 32 is normal, lower while a
+  transition fades the scene out (`xlvl`), and down to 0 (black) during
+  the last second of the demo,
+- `lvlpal` computes the 256 colours of the palette at that level into
+  `curpal` (the same `spch` blending as the tunnel shades),
+- `blit8` copies `ibuf` to the screen, replacing each byte by its colour.
+
+So a fade costs 256 colour computations, whatever the resolution. This is how most PC demos of the early 90s worked: the VGA
+card itself displayed 256-colour pictures through a palette.
+
+```mermaid
+flowchart LR
+    A["effect draws<br/>colour numbers<br/>into ibuf"] --> C["blit8:<br/>screen = curpal[ibuf]"]
+    B["base palette<br/>(gpal, vpal, dpal, fpal)"] --> L["lvlpal at level<br/>from fadelvl"] --> C
+```
+
+### Transitions
+
+Each scene does not just cut to the next one: during the first bar of a
+scene, the previous one keeps playing underneath, and the new one shows
+through a shape that grows with the progress `p` of the transition (0 to
+1 over the bar):
+
+| From => to          | How the new scene appears                                            |
+|---------------------|----------------------------------------------------------------------|
+| plasma => tunnel    | iris: a circle opening from the tunnel's centre, with a white rim    |
+| tunnel => rotozoomer| at the far end of the tunnel: a circle around its centre, radius growing as p², while the tiles come from far away (zoom × (1 + 4 (1 - p)²)) |
+| rotozoomer => glenz | venetian blinds: in each of 12 bands, the first p × band rows        |
+| glenz => voxel      | the landscape wipes up from the bottom, fast at first                |
+| voxel => dots       | the landscape fades to black, the dots appear over it                |
+| dots => fire        | the dots fade out, the flames rise over them                         |
+
+The shapes are described by a *reveal mask*: for each screen row,
+`mspan` returns the columns where the new scene is drawn (a circle gives
+`centre ± sqrt(r² - dy²)`, blinds give the whole row or nothing). The
+last loop of each scene, the one writing to the screen (`blit8`, the
+rotozoomer, the fire), only covers those columns. For the last two, the
+new scene is drawn over the old one but skips its black pixels (`mskip`),
+while the old scene's palette fades out.
+
+```mermaid
+sequenceDiagram
+    participant S as scene (one frame during a transition)
+    participant A as old scene
+    participant B as new scene
+    S->>A: draw it all, maybe darker (xlvl)
+    S->>S: set the mask for progress p
+    S->>B: draw it, only inside the mask
+    S->>S: scroller on top
+```
+
+This is also why the fire has its own buffer (`fbufp`): during its
+transition the dots still use `ibuf`.
+
+### Rotozoomer
+
+A *rotozoomer* covers the screen with a repeated picture (a *tile*),
+rotated and zoomed. Here the tile is 256 × 256 pixels: a checkerboard
+with a bouncing orb in it. The orb is drawn by the same `orb` routine as
+in the first scene: `roto` temporarily sets the screen size to 256 × 256
+and the drawing address to the tile, calls `orb`, and puts them back.
+
+For a screen pixel, the matching tile point is the pixel position,
+rotated by an angle `a` and scaled by a zoom factor. Computing that with
+a rotation per pixel would be slow, but it is a linear function: one
+pixel to the right always moves by the same step in the tile, and one
+row down by another step:
+
+```
+right: (du, dv) = zoom × ( cos a, sin a)
+down:            zoom × (-sin a, cos a)
+```
+
+So each pixel costs two additions. The positions are kept in *16.16
+fixed point*: an integer that stands for a number times 65536, so the
+top 16 bits are the integer part (the tile column or row) and the bottom
+16 bits the fraction. The integer part is used modulo 256 (`and $0xff`),
+which repeats the tile in every direction for free.
+
+### Glenz vectors
+
+*Glenz* (German for shine, gloss) vectors are 3D objects made of
+see-through coloured glass, a favourite of Amiga and PC demos. Here the
+object is a cube whose faces are low pyramids, each cut into 4
+triangles, coloured alternately white and red: 24 triangles.
+
+**3D to 2D.** Each frame, the 14 corners are rotated (`rotp`: around the
+x axis, then the y axis), moved 5 units in front of the eye, and
+projected with perspective: `x = cx + X·f / Z`, so farther points get
+closer to the centre of the screen.
+
+**Front or back?** A triangle's *normal* `n` (the cross product of two
+of its edges) points out of the object. The triangle faces the eye when
+`n` points toward it, that is when `n · A < 0` for a corner `A` (the
+eye is at the origin). For the front faces, `n` also gives the lighting:
+the cosine between `n` and the light direction.
+
+**Transparency without reading pixels.** Through the glass you see one
+back face and one front face at every pixel of the object (the object is
+convex). So the byte of each pixel stores both:
+
+| Bits | Content                                                  |
+|------|----------------------------------------------------------|
+| 0-1  | back face colour (1 or 2), written first                 |
+| 2-5  | front face lighting (0-15)                               |
+| 6    | front face colour (0 or 1), bits 2-6 OR-ed on top        |
+| 7    | set only for the background (a vertical gradient)        |
+
+The palette `gpal`, computed once at startup, gives each combination its
+mixed colour: 5/8 of the lit front face plus 3/8 of the back face.
+
+**Filling a triangle** (`tri`): sort the 3 corners from top to bottom.
+Each row between the top and bottom corners is a horizontal span between
+the long edge (top to bottom) and one of the two short edges. A pixel is
+filled when its centre is inside, so two triangles sharing an edge never
+overlap or leave a gap.
+
+### Voxel landscape
+
+A flight over mountains, drawn like in early-90s flight games. The
+terrain is two 256 × 256 maps built at startup:
+
+- `hmap`, the height of each point: *value noise*, random values on a
+  grid smoothly blended between grid points, summed over 4 grid sizes
+  (64, 32, 16 and 8 points, each half as high as the previous): big hills
+  with smaller bumps on them. Below a level, the ground is flat water.
+- `cmap`, the colour: water, grass, rock or snow depending on the height,
+  lit by the slope (brighter where the ground faces the light).
+
+Drawing works one screen column at a time, from the camera outward:
+
+```mermaid
+flowchart TD
+    A["column x: ray direction<br/>forward + k × right"] --> B["step z = 1, 1.5, ... up to 600"]
+    B --> C["map point under the ray at depth z"]
+    C --> D["screen y = horizon + (camera height - height) × ky / z"]
+    D --> E{"y above what is<br/>already drawn?"}
+    E -->|yes| F["fill the column from y down<br/>to the previous top"]
+    E -->|no| G[hidden by nearer ground]
+    F --> B
+    G --> B
+```
+
+Near points are drawn first and only what sticks out above them is added
+later, so nothing is drawn twice and no depth buffer is needed. Steps get
+longer with distance, where details are smaller than a pixel anyway. Far
+steps use fog bands: the colour number is `band × 32 + colour`, and the
+palette fades each band toward the haze colour. The last band (224-255)
+is the sky gradient.
+
+The camera flies along x and weaves left and right; its heading follows
+its path, using the angle of its velocity (`fpatan`, the x87 arc
+tangent).
+
+### Dot morph
+
+2048 points take three shapes, all built at startup:
+
+- a sphere: points on a spiral from pole to pole, each turned by the
+  *golden angle* (2.39996 rad) from the previous one, which spreads them
+  evenly,
+- a torus (a ring): 64 circles of 32 points,
+- the word FREEBSD: the lit pixels of the scroller font, in 3 layers.
+
+Because every shape has the same number of points, point `i` of one
+shape can slide to point `i` of the next: `p = a + (b - a) × s`, where
+`s` goes from 0 to 1 along the smooth curve `s²(3 - 2s)` (it starts and
+ends slowly). The sphere and torus spin; the word only sways. Each point
+is projected like the glenz corners and drawn as a small square,
+brighter when nearer, keeping the brightest value where squares overlap.
+
+### Fire
+
+The classic demo fire, ending the demo with the FreeBSD motto, *The
+Power To Serve*. The fire is a grid of heat values (0-255), one per
+k × k block of pixels (k = 4 at 1080p). At each step:
+
+1. every cell takes the average of the 4 cells below it, minus a random
+   0 to 7: heat rises, spreads sideways a little and cools unevenly,
+   which makes the flames flicker,
+2. two hidden rows at the bottom get random hot spots (the fuel), during
+   the first two bars only,
+3. the cells under the letters are set to full heat: the letters burn.
+
+The palette `fpal` turns heat into colour: black, red, orange, yellow,
+and white only for full heat, so the letters stay readable inside their
+own flames.
+
+Unlike the other effects, the fire depends on its previous state. To
+still get the same picture for a given `t`, it runs at a fixed 62.5
+steps per second from a fixed random seed: each frame runs the steps
+needed to catch up with `t`.
 
 ### Music in a second process
 
@@ -637,7 +869,8 @@ in silence.
 ### The synthesizer
 
 The music is in a techno style. The song is a loop of 4 bars over the
-chords A minor, F, C, G, at 128 beats per minute. Each bar has 4 beats,
+chords A minor, F, C, G (or D minor, B flat, F, C in some sections), at
+128 beats per minute. Each bar has 4 beats,
 and each beat has 4 *steps* (sixteenth notes): 60 / 128 / 4 = 117 ms, or
 5625 samples. The position of the step inside its beat (`step % 4`)
 decides which instruments play, and they are mixed by adding their
@@ -656,6 +889,13 @@ samples:
 | bass       | sawtooth + sine "sub"   | chord root, two octaves down (A = 55 Hz) | plucked: decays over the step |
 | hi-hat     | white noise             |                                         | 31 ms decay              |
 | lead       | square                  | chord note `step % 4`, one octave up    | quiet, decays over the step |
+
+**Song structure.** The table `song` has one byte per bar saying which
+instruments play (`M_KICK`, `M_BASS`, `M_HAT`, `M_HAT16` for a hi-hat on
+every step, `M_LEAD`) and which chords (`M_CHB`). That is how the music
+follows the scenes: faster hi-hats for the rotozoomer, a breakdown with
+no drums and new chords for the glenz vectors, everything back for the
+voxel flight, and only the lead at the end.
 
 The kick "on every beat" (four-on-the-floor) and the bass on the
 off-beat are the backbone of most techno and house music. Keeping the
@@ -743,18 +983,19 @@ Two test versions of `plasma` let you check its output without a
 screen or sound card. They are built from the same source with a
 preprocessor flag that adds a few lines at the start of the program:
 
-- `make plasma-audio.raw` (`-DDUMP_AUDIO`) writes the 33.75 s of music to
+- `make plasma-audio.raw` (`-DDUMP_AUDIO`) writes the 78.75 s of music to
   a file, see the synthesizer section.
 - `make plasma-frames.raw` (`-DDUMP_FRAMES`) draws 8 frames at
-  1280x720, 117 ms apart (`DUMP_N`, `DUMP_DT` in `plasma.S`; set
-  `DUMP_DT` to 12 to see the squash frame by frame), into memory instead
-  of the screen and writes them to a file. `DUMP_T0` sets the time of the
-  first frame, for example to look at the iris opening. To turn them into
+  1280x720, 117 ms apart, into memory instead of the screen and writes
+  them to a file. `DUMP_FLAGS` can change the number of frames
+  (`DUMP_N`), the time between them (`DUMP_DT`, 12 to see the squash
+  frame by frame) and the time of the first one (`DUMP_T0`), for
+  example 4 frames of the voxel flight, 1.7 s apart. To turn them into
   images:
 
   ```sh
   rm -f plasma-frames.raw
-  make plasma-frames.raw DUMP_FLAGS=-DDUMP_T0=22600
+  make plasma-frames.raw DUMP_FLAGS="-DDUMP_T0=49500 -DDUMP_N=4 -DDUMP_DT=1700"
   magick -size 1280x720 -depth 8 bgra:plasma-frames.raw -alpha off frame-%d.png
   ```
 
@@ -774,6 +1015,11 @@ preprocessor flag that adds a few lines at the start of the program:
   95), or its wave in `scroll`.
 - Replace the tunnel texture `u xor v` by another pattern that repeats
   every 256 texels, such as a checkerboard `(u ^ v) & 0x20`.
+- Change the order or length of the scenes (`T_ROTO`, `T_GLENZ`...) and
+  the `song` table to match.
+- Give the glenz object other faces: change `gvtx` and `gface`.
+- Change the voxel terrain: the octave amplitudes (`vamp`, starting at
+  120), the water level (80) or the colours (`v_terr`).
 
 ## Limitations
 

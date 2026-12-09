@@ -9,10 +9,11 @@
  * Audio: a forked child process synthesizes a chiptune (square-wave
  * arpeggio and bass, sine kick drum) and streams it to OSS /dev/dsp.
  *
- * Timeline: plasma + bouncing orb until T_CUT, then a tunnel opens from
- * the centre (iris) over one bar and takes the whole screen, flashing on
- * each bar and fading to black at the end. A sine scroller with the
- * greetings runs on top of everything.
+ * Timeline, in bars of music (1.875 s): plasma + bouncing orb (0-11),
+ * a tunnel opening from the centre (12) then full screen (13-17),
+ * rotozoomer (18-21), glenz vectors (22-25), voxel landscape (26-31),
+ * dot morph (32-37), fire (38-41), fading to black at the end. A sine
+ * scroller with the greetings runs on top during the first scenes.
  *
  * After DURATION_MS the parent kills the child, restores the previous
  * CRTC state and exits.
@@ -33,10 +34,19 @@
 #define CLOCK_MONOTONIC	4
 #define SIGKILL		9
 #define BAR_MS		1875		/* one bar of music: 16 steps */
-#define DURATION_MS	(18 * BAR_MS)	/* 33.75 s */
 #define T_CUT		(12 * BAR_MS)	/* plasma => tunnel */
 #define T_IRIS		BAR_MS		/* iris opening time */
+#define T_ROTO		(18 * BAR_MS)	/* scene start times */
+#define T_GLENZ		(22 * BAR_MS)
+#define T_VOXEL		(26 * BAR_MS)
+#define T_DOTS		(32 * BAR_MS)
+#define T_FIRE		(38 * BAR_MS)
+#define DURATION_MS	(42 * BAR_MS)	/* 78.75 s */
 #define FADE_MS		1000		/* fade to black at the end */
+#define NDOTS		2048		/* dot morph points */
+#define MAXNZ		512		/* voxel ray steps limit */
+#define V_FOG		0xa08cbe	/* voxel fog and horizon colour */
+#define V_SKY		0x141e5a	/* voxel sky colour, top */
 #define MAXCONN		32
 #define MAXMODES	256
 #define MAXW		8192
@@ -47,7 +57,9 @@
 #ifndef DUMP_N
 #define DUMP_N		8		/* test build: frames to dump */
 #endif
+#ifndef DUMP_DT
 #define DUMP_DT		117		/* test build: ms between frames */
+#endif
 #ifndef DUMP_T0
 #define DUMP_T0		0		/* test build: time of the first one */
 #endif
@@ -66,6 +78,12 @@
 #define KICK_MIN	4921317		/* 55 Hz: where the kick pitch stops */
 #define KICK_AMP	(368 << 16)	/* kick start amplitude, 16.16 fixed point */
 #define HAT_LEN		1500		/* hi-hat length in samples (31 ms) */
+#define M_KICK		1		/* song[]: instruments of a bar */
+#define M_BASS		2
+#define M_HAT		4		/* hat on the off-beat */
+#define M_HAT16		8		/* hat on every 16th */
+#define M_LEAD		16
+#define M_CHB		32		/* second chord sequence */
 
 /* Issue the syscall prepared in rax/args; on error exit with status k. */
 .macro try k
@@ -142,6 +160,7 @@ sinloop:
 	try	1
 	mov	%eax, fd(%rip)
 	call	mktunnel
+	call	mkscenes
 	xor	%r14d, %r14d
 dumploop:
 	imul	$DUMP_DT, %r14d, %eax
@@ -287,6 +306,7 @@ bufloop:
 	jne	bufloop
 
 	call	mktunnel
+	call	mkscenes
 
 	/* Draw frame 0 into buffer 0 so the first thing shown is a plasma. */
 	movl	$0, t(%rip)
@@ -387,19 +407,134 @@ now:
 	ret
 
 /*
- * One frame of the demo at time t (ms) into the buffer at dst: plasma and
- * orb before the cut, both plus the opening tunnel during the iris, then
- * the tunnel alone. The scroller is drawn last, on top.
+ * One frame of the demo at time t (ms) into the buffer at dst: the scene
+ * for that time (plasma and orb, plus the opening tunnel during the iris,
+ * then the tunnel alone, and so on), then the scroller on top.
  */
 scene:
-	cmpl	$(T_CUT + T_IRIS), t(%rip)
-	jae	1f
+	movl	$0, mtype(%rip)			/* no transition by default */
+	movl	$0, mskip(%rip)
+	movl	$63, xlvl(%rip)
+	mov	t(%rip), %eax
+	cmp	$T_ROTO, %eax
+	jae	sc_roto
+	cmp	$(T_CUT + T_IRIS), %eax
+	jae	2f
 	call	render
 	call	orb
 	cmpl	$T_CUT, t(%rip)
-	jb	2f
-1:	call	tunnel
-2:	jmp	scroll				/* tail call: scroll returns */
+	jb	9f
+2:	call	tunnel
+	jmp	9f
+
+sc_roto:
+	cmpl	$(T_ROTO + BAR_MS), t(%rip)
+	jae	sc_glenz
+	/*
+	 * Tunnel => rotozoomer: the new scene appears at the far end of the
+	 * tunnel, a circle around its centre with radius (w + h) 5/8 p^2
+	 * (slow first, as if flying toward it).
+	 */
+	call	tunnel
+	mov	$T_ROTO, %eax
+	call	xprog
+	imul	%r12d, %r12d			/* p^2, 0 .. 65025 */
+	mov	width(%rip), %eax
+	add	height(%rip), %eax
+	imul	$5, %eax
+	shr	$3, %eax
+	imul	%r12d, %eax
+	shr	$16, %eax			/* radius */
+	imul	%eax, %eax
+	mov	%eax, mr2(%rip)
+	mov	tcx(%rip), %eax
+	mov	%eax, mcx(%rip)
+	mov	tcy(%rip), %eax
+	mov	%eax, mcy(%rip)
+	movl	$1, mtype(%rip)
+	call	roto
+	jmp	9f
+
+sc_glenz:
+	cmpl	$T_GLENZ, t(%rip)
+	jae	1f
+	call	roto
+	jmp	9f
+1:	cmpl	$(T_GLENZ + BAR_MS), t(%rip)
+	jae	2f
+	/* Rotozoomer => glenz: venetian blinds, 12 bands, opening. */
+	call	roto
+	mov	$T_GLENZ, %eax
+	call	xprog
+	mov	height(%rip), %eax
+	xor	%edx, %edx
+	mov	$12, %ecx
+	div	%ecx
+	inc	%eax
+	mov	%eax, mband(%rip)
+	imul	%r12d, %eax
+	shr	$8, %eax
+	mov	%eax, mlim(%rip)
+	movl	$2, mtype(%rip)
+2:	cmpl	$T_VOXEL, t(%rip)
+	jae	sc_voxel
+	call	glenz
+	jmp	9f
+
+sc_voxel:
+	cmpl	$(T_VOXEL + BAR_MS), t(%rip)
+	jae	1f
+	/* Glenz => voxel: the landscape wipes up from the bottom, easing
+	 * out: the wipe line is at h (1 - p)^2. */
+	call	glenz
+	mov	$T_VOXEL, %eax
+	call	xprog
+	mov	$256, %eax
+	sub	%r12d, %eax
+	imul	%eax, %eax
+	imul	height(%rip), %eax
+	shr	$16, %eax
+	mov	%eax, mlim(%rip)
+	movl	$3, mtype(%rip)
+1:	cmpl	$T_DOTS, t(%rip)
+	jae	sc_dots
+	call	voxel
+	jmp	9f
+
+sc_dots:
+	cmpl	$(T_DOTS + BAR_MS), t(%rip)
+	jae	1f
+	/* Voxel => dots: the landscape fades to black (level 32 => 0), the
+	 * dots appear over it. */
+	mov	$T_DOTS, %eax
+	call	xprog
+	shr	$3, %r12d
+	mov	$32, %eax
+	sub	%r12d, %eax
+	mov	%eax, xlvl(%rip)
+	call	voxel
+	movl	$63, xlvl(%rip)
+	movl	$1, mskip(%rip)
+1:	cmpl	$T_FIRE, t(%rip)
+	jae	sc_fire
+	call	dots
+	jmp	9f
+
+sc_fire:
+	cmpl	$(T_FIRE + BAR_MS), t(%rip)
+	jae	1f
+	/* Dots => fire: the dots fade out, the flames rise over them. */
+	mov	$T_FIRE, %eax
+	call	xprog
+	shr	$3, %r12d
+	mov	$32, %eax
+	sub	%r12d, %eax
+	mov	%eax, xlvl(%rip)
+	call	dots
+	movl	$63, xlvl(%rip)
+	movl	$1, mskip(%rip)
+1:	call	fire
+9:	jmp	scroll				/* tail call: scroll returns */
 
 /*
  * One frame at time t (ms) into the buffer at dst. Four sine terms summed
@@ -1237,8 +1372,8 @@ spch:
  * The tunnel at time t (>= T_CUT) into dst. Per pixel: read the table
  * entry, add the time to u (rotation) and v (flying forward), look up the
  * texture, then the colour at the entry's shade through shmap.
- * shmap[shade] adds the per-frame brightness changes: a flash on each
- * bar (to white on the first one) and the final fade to black.
+ * shmap[shade] adds the per-frame brightness change: a flash on each
+ * bar (to white on the first one).
  * During the iris, pixels farther than rlim are skipped (the plasma stays)
  * and a white ring marks its edge.
  */
@@ -1271,15 +1406,6 @@ tunnel:
 	jns	2f
 	xor	%ebp, %ebp
 2:
-	mov	t(%rip), %eax			/* fade: up to -33 shades */
-	sub	$(DURATION_MS - FADE_MS), %eax
-	jle	4f
-	imul	$33, %eax
-	xor	%edx, %edx
-	mov	$FADE_MS, %ecx
-	div	%ecx
-	sub	%eax, %ebp
-4:
 	lea	shmap(%rip), %rdi		/* shmap[s] = 1024 * */
 	xor	%ecx, %ecx			/* clamp(s + ebp, 0, 63) */
 5:	lea	(%rcx,%rbp), %eax
@@ -1310,6 +1436,17 @@ tunnel:
 	movzbl	(%rsi,%rax), %eax
 	imul	ta(%rip), %eax
 	shr	$7, %eax			/* oy */
+	mov	ta(%rip), %ecx			/* centre on screen, for the */
+	mov	height(%rip), %edx		/* next transition: */
+	shr	$1, %edx			/* (w/2 + A - ox, h/2 + A - oy) */
+	add	%ecx, %edx
+	sub	%eax, %edx
+	mov	%edx, tcy(%rip)
+	mov	width(%rip), %edx
+	shr	$1, %edx
+	add	%ecx, %edx
+	sub	%ebx, %edx
+	mov	%edx, tcx(%rip)
 	imul	tw(%rip), %eax
 	add	%ebx, %eax
 	mov	tun(%rip), %rsi
@@ -1368,10 +1505,1631 @@ twhite:
 	jmp	tnext
 
 /*
+ * Helpers for the later scenes. They draw through a 256-colour palette,
+ * which makes fades cheap: change 256 colours, not 2 million pixels.
+ * fadelvl gives the brightness level, lvlpal applies it to a palette,
+ * blit8 copies the 8-bit picture ibuf to the screen through it, only
+ * inside the reveal mask (mspan) during a transition.
+ */
+
+/* r12d = brightness level at time t: 32 is normal, at most xlvl (set by
+ * scene to fade out the old scene of a transition), and going down to 0
+ * (black) during the last FADE_MS of the demo. */
+fadelvl:
+	mov	$32, %r12d
+	mov	t(%rip), %eax
+	sub	$(DURATION_MS - FADE_MS), %eax
+	jle	1f
+	imul	$33, %eax
+	xor	%edx, %edx
+	mov	$FADE_MS, %ecx
+	div	%ecx
+	sub	%eax, %r12d
+	jns	1f
+	xor	%r12d, %r12d
+1:	cmp	xlvl(%rip), %r12d
+	jle	2f
+	mov	xlvl(%rip), %r12d
+2:	ret
+
+/*
+ * Reveal mask of a transition: the part of screen row eax where the new
+ * scene is drawn, as columns ecx .. edx - 1 (empty when ecx >= edx).
+ *   mtype 0: the whole row (no transition)
+ *   mtype 1: inside a circle, centre (mcx, mcy), radius^2 mr2
+ *   mtype 2: venetian blinds: the first mlim rows of every band of mband
+ *   mtype 3: wipe up: rows from mlim down
+ * Clobbers only eax, ecx, edx and xmm0.
+ */
+mspan:
+	xor	%ecx, %ecx
+	mov	width(%rip), %edx
+	cmpl	$1, mtype(%rip)
+	jb	7f
+	je	1f
+	cmpl	$2, mtype(%rip)
+	je	2f
+	cmp	mlim(%rip), %eax		/* 3: wipe */
+	jae	7f
+	jmp	6f
+2:	xor	%edx, %edx			/* 2: blinds */
+	divl	mband(%rip)
+	cmp	mlim(%rip), %edx
+	mov	width(%rip), %edx		/* mov keeps the flags */
+	jb	7f
+	jmp	6f
+1:	sub	mcy(%rip), %eax			/* 1: circle, half width */
+	imul	%eax, %eax			/* sqrt(r^2 - dy^2) */
+	neg	%eax
+	add	mr2(%rip), %eax
+	jle	6f
+	cvtsi2ss %eax, %xmm0
+	sqrtss	%xmm0, %xmm0
+	cvttss2si %xmm0, %eax
+	mov	mcx(%rip), %ecx
+	sub	%eax, %ecx
+	add	mcx(%rip), %eax
+	mov	%eax, %edx
+	clampi	%ecx, width(%rip)
+	clampi	%edx, width(%rip)
+	ret
+6:	xor	%ecx, %ecx			/* empty row */
+	xor	%edx, %edx
+7:	ret
+
+/* eax = colour ebx (0x00RRGGBB) at level r12d, see spch. */
+lvlcol:
+	movzbl	%bl, %eax
+	call	spch
+	mov	%eax, %r9d
+	movzbl	%bh, %eax
+	call	spch
+	shl	$8, %eax
+	or	%eax, %r9d
+	mov	%ebx, %eax
+	shr	$16, %eax
+	movzbl	%al, %eax
+	call	spch
+	shl	$16, %eax
+	or	%r9d, %eax
+	ret
+
+/* curpal = the 256 colours at rsi, at level r12d. */
+lvlpal:
+	lea	curpal(%rip), %rdi
+	xor	%r13d, %r13d
+1:	mov	(%rsi,%r13,4), %ebx
+	call	lvlcol
+	mov	%eax, (%rdi,%r13,4)
+	inc	%r13d
+	cmp	$256, %r13d
+	jne	1b
+	ret
+
+/*
+ * Screen = curpal[ibuf]: one byte per pixel in ibuf, row after row, only
+ * inside the reveal mask, and skipping colour 0 when mskip is set (the
+ * scene then appears over the old one, which shows through its black).
+ */
+blit8:
+	mov	ibuf(%rip), %rsi
+	mov	dst(%rip), %rdi
+	lea	curpal(%rip), %r8
+	xor	%r11d, %r11d			/* row */
+	mov	width(%rip), %ebx
+	mov	dumb+drm_mode_create_dumb_pitch(%rip), %r10d
+1:	mov	%r11d, %eax
+	call	mspan
+	cmp	%edx, %ecx
+	jae	4f
+	cmpl	$0, mskip(%rip)
+	jne	3f
+2:	movzbl	(%rsi,%rcx), %eax
+	mov	(%r8,%rax,4), %eax
+	mov	%eax, (%rdi,%rcx,4)
+	inc	%ecx
+	cmp	%edx, %ecx
+	jb	2b
+	jmp	4f
+3:	movzbl	(%rsi,%rcx), %eax
+	test	%eax, %eax
+	jz	5f
+	mov	(%r8,%rax,4), %eax
+	mov	%eax, (%rdi,%rcx,4)
+5:	inc	%ecx
+	cmp	%edx, %ecx
+	jb	3b
+4:	add	%rbx, %rsi
+	add	%r10, %rdi
+	inc	%r11d
+	cmp	height(%rip), %r11d
+	jb	1b
+	ret
+
+/* r12d = progress 0 .. 255 of the transition that started at eax ms. */
+xprog:
+	mov	t(%rip), %ecx
+	sub	%eax, %ecx
+	shl	$8, %ecx
+	mov	%ecx, %eax
+	xor	%edx, %edx
+	mov	$BAR_MS, %ecx
+	div	%ecx
+	mov	%eax, %r12d
+	ret
+
+/* st0 = angle => cos and sin stored at \m and \m + 4, st0 popped. */
+.macro fsc m
+	fsincos
+	fstps	\m(%rip)
+	fstps	\m+4(%rip)
+.endm
+
+/*
+ * Rotate the point (xmm0, xmm1, xmm2) around the x axis, then the y axis.
+ * rsi points to (cos ax, sin ax, cos ay, sin ay). Clobbers xmm3-xmm5.
+ */
+rotp:
+	movss	%xmm1, %xmm3
+	mulss	(%rsi), %xmm3
+	movss	%xmm2, %xmm4
+	mulss	4(%rsi), %xmm4
+	subss	%xmm4, %xmm3			/* y' = y cos - z sin */
+	mulss	4(%rsi), %xmm1
+	mulss	(%rsi), %xmm2
+	addss	%xmm1, %xmm2			/* z' = y sin + z cos */
+	movss	%xmm3, %xmm1
+	movss	%xmm0, %xmm4
+	mulss	8(%rsi), %xmm4
+	movss	%xmm2, %xmm5
+	mulss	12(%rsi), %xmm5
+	addss	%xmm5, %xmm4			/* x'' = x cos + z' sin */
+	mulss	8(%rsi), %xmm2
+	mulss	12(%rsi), %xmm0
+	subss	%xmm0, %xmm2			/* z'' = z' cos - x sin */
+	movss	%xmm4, %xmm0
+	ret
+
+/*
+ * Rotozoomer. A 256x256 tile (checkerboard + a bouncing orb, drawn by the
+ * same orb routine as the first scene, pointed at the tile) covers the
+ * screen, repeated, rotated and zoomed. Walking along a screen row moves
+ * through the tile by a constant step (du, dv) = zoom (cos a, sin a), and
+ * going down one row by (-dv, du): two additions per pixel, in 16.16
+ * fixed point (16 bits of integer, 16 of fraction). The integer parts
+ * wrap at 256, which is what repeats the tile.
+ */
+roto:
+	lea	tile(%rip), %rdi		/* checkerboard of 32 px squares */
+	lea	v_check(%rip), %rsi
+	xor	%ecx, %ecx
+1:	mov	%ecx, %eax
+	shr	$8, %eax
+	xor	%ecx, %eax
+	shr	$5, %eax
+	and	$1, %eax
+	mov	(%rsi,%rax,4), %eax
+	mov	%eax, (%rdi,%rcx,4)
+	inc	%ecx
+	cmp	$(256 * 256), %ecx
+	jne	1b
+
+	pushq	dst(%rip)			/* point the orb at the tile */
+	pushq	width(%rip)			/* (saves width and height) */
+	pushq	dumb+drm_mode_create_dumb_pitch(%rip)
+	movl	$256, width(%rip)
+	movl	$256, height(%rip)
+	movl	$1024, dumb+drm_mode_create_dumb_pitch(%rip)
+	lea	tile(%rip), %rax
+	mov	%rax, dst(%rip)
+	call	orb
+	popq	dumb+drm_mode_create_dumb_pitch(%rip)
+	popq	width(%rip)
+	popq	dst(%rip)
+
+	call	fadelvl				/* fade: recolour the tile */
+	cmp	$32, %r12d
+	je	2f
+	lea	tile(%rip), %rdi
+	xor	%r13d, %r13d
+3:	mov	(%rdi,%r13,4), %ebx
+	call	lvlcol
+	mov	%eax, (%rdi,%r13,4)
+	inc	%r13d
+	cmp	$(256 * 256), %r13d
+	jne	3b
+2:
+	/* angle a = t / 2500 rad; zoom = (0.55 + 0.4 sin) * 1080 / h */
+	fildl	t(%rip)
+	fmuls	f_rw(%rip)
+	fsc	rcs
+	fildl	t(%rip)
+	fmuls	f_zw(%rip)
+	fsin
+	fmuls	f_0_4(%rip)
+	fadds	f_0_55(%rip)
+	fmuls	f_rz(%rip)			/* * 1080 * 65536 */
+	fidivl	height(%rip)
+	mov	t(%rip), %eax			/* coming out of the tunnel: */
+	sub	$T_ROTO, %eax			/* far away (5x smaller) first, */
+	cmp	$BAR_MS, %eax			/* zoom * (1 + 4 (1 - p)^2) */
+	jae	4f
+	cvtsi2ss %eax, %xmm0
+	mulss	f_inv1875(%rip), %xmm0
+	movss	f_one(%rip), %xmm1
+	subss	%xmm0, %xmm1
+	mulss	%xmm1, %xmm1
+	mulss	f_four(%rip), %xmm1
+	addss	f_one(%rip), %xmm1
+	movss	%xmm1, tmpf(%rip)
+	fmuls	tmpf(%rip)
+4:
+	fld	%st(0)
+	fmuls	rcs(%rip)
+	fistpl	tmp(%rip)
+	mov	tmp(%rip), %r10d		/* du per pixel */
+	fmuls	rcs+4(%rip)
+	fistpl	tmp(%rip)
+	mov	tmp(%rip), %r11d		/* dv per pixel */
+
+	/*
+	 * Tile point under the screen centre pans with t: (U0, V0) =
+	 * (0.05 t, 0.03 t) texels. Row 0 starts at
+	 * U0 - (w/2) du + (h/2) dv, V0 - (w/2) dv - (h/2) du.
+	 */
+	imul	$3277, t(%rip), %r12d
+	imul	$1966, t(%rip), %r13d
+	mov	width(%rip), %eax
+	shr	$1, %eax
+	mov	%eax, %ecx
+	imul	%r10d, %ecx
+	sub	%ecx, %r12d
+	mov	%eax, %ecx
+	imul	%r11d, %ecx
+	sub	%ecx, %r13d
+	mov	height(%rip), %eax
+	shr	$1, %eax
+	mov	%eax, %ecx
+	imul	%r11d, %ecx
+	add	%ecx, %r12d
+	imul	%r10d, %eax
+	sub	%eax, %r13d
+
+	lea	tile(%rip), %rsi
+	mov	dst(%rip), %rdi
+	mov	height(%rip), %r14d
+	mov	dumb+drm_mode_create_dumb_pitch(%rip), %r15d
+rzrow:
+	mov	height(%rip), %eax		/* only inside the reveal mask */
+	sub	%r14d, %eax
+	call	mspan
+	mov	%edx, %ebx
+	cmp	%edx, %ecx
+	jae	rznext
+	mov	%ecx, %eax			/* u, v at the first column */
+	imul	%r10d, %eax
+	mov	%r12d, %ebp
+	add	%eax, %ebp
+	mov	%ecx, %eax
+	imul	%r11d, %eax
+	mov	%r13d, %edx
+	add	%eax, %edx
+rzpix:
+	mov	%edx, %eax			/* texel (v >> 16) * 256 + (u >> 16) */
+	shr	$8, %eax
+	and	$0xff00, %eax
+	mov	%ebp, %r8d
+	shr	$16, %r8d
+	movzbl	%r8b, %r8d
+	or	%r8d, %eax
+	mov	(%rsi,%rax,4), %eax
+	mov	%eax, (%rdi,%rcx,4)
+	add	%r10d, %ebp
+	add	%r11d, %edx
+	inc	%ecx
+	cmp	%ebx, %ecx
+	jb	rzpix
+rznext:
+	sub	%r11d, %r12d			/* next row: (-dv, du) */
+	add	%r10d, %r13d
+	add	%r15, %rdi
+	dec	%r14d
+	jnz	rzrow
+	ret
+
+/*
+ * Glenz vectors: a see-through faceted cube (each face is a low pyramid
+ * cut into 4 triangles, coloured white and red alternately). Seen through
+ * the glass, every pixel of the object shows one back face and one front
+ * face, so the 8-bit picture stores both in one byte:
+ *   bits 0-1: back face colour (1 or 2), written first (store)
+ *   bits 2-6: front face colour (bit 6) and its lighting 0-15 (bits 2-5),
+ *             added on top with OR
+ * The palette gpal gives each combination its mixed colour; values from
+ * 128 up are the background gradient.
+ */
+glenz:
+	mov	ibuf(%rip), %rdi		/* background: 128 + 127 y / h */
+	xor	%r12d, %r12d
+1:	mov	%r12d, %eax
+	imul	$127, %eax
+	xor	%edx, %edx
+	divl	height(%rip)
+	add	$128, %eax
+	mov	width(%rip), %ecx
+	rep stosb
+	inc	%r12d
+	cmp	height(%rip), %r12d
+	jb	1b
+
+	fildl	t(%rip)				/* rotation angles */
+	fmuls	f_gax(%rip)
+	fsc	gm
+	fildl	t(%rip)
+	fmuls	f_gay(%rip)
+	fsc	gm+8
+	fildl	t(%rip)				/* sideways swing */
+	fmuls	f_gox(%rip)
+	fsin
+	fstps	gox(%rip)
+
+	cvtsi2ssl height(%rip), %xmm15		/* focal length 1.1 h */
+	mulss	f_1_1(%rip), %xmm15
+	cvtsi2ssl width(%rip), %xmm14
+	mulss	f_half(%rip), %xmm14		/* screen centre */
+	cvtsi2ssl height(%rip), %xmm13
+	mulss	f_half(%rip), %xmm13
+
+	/* Vertices: rotate, move 5 units in front of the eye, project. */
+	xor	%r12d, %r12d
+2:	mov	%r12, %r13
+	shl	$4, %r13
+	lea	gvtx(%rip), %rax
+	movss	(%rax,%r13), %xmm0
+	movss	4(%rax,%r13), %xmm1
+	movss	8(%rax,%r13), %xmm2
+	lea	gm(%rip), %rsi
+	call	rotp
+	addss	gox(%rip), %xmm0
+	addss	f_gd(%rip), %xmm2
+	lea	gv(%rip), %rax
+	movss	%xmm0, (%rax,%r13)
+	movss	%xmm1, 4(%rax,%r13)
+	movss	%xmm2, 8(%rax,%r13)
+	movl	$0, 12(%rax,%r13)
+	movss	%xmm15, %xmm3			/* x = cx + X f / Z */
+	divss	%xmm2, %xmm3
+	mulss	%xmm3, %xmm0
+	addss	%xmm14, %xmm0
+	mulss	%xmm3, %xmm1			/* y = cy - Y f / Z */
+	movss	%xmm13, %xmm4
+	subss	%xmm1, %xmm4
+	lea	gp(%rip), %rax
+	movss	%xmm0, (%rax,%r13)
+	movss	%xmm4, 4(%rax,%r13)
+	inc	%r12d
+	cmp	$14, %r12d
+	jb	2b
+
+	/*
+	 * Triangles, in 2 passes: back faces (stored), then front faces
+	 * (OR-ed). A face is in front when its outward normal n points to
+	 * the eye (at the origin): n . A < 0 for any of its points A.
+	 */
+	xor	%r14d, %r14d
+gpass:
+	movl	$0, gk(%rip)
+gtri:
+	mov	gk(%rip), %eax			/* face gk / 4, triangle gk % 4 */
+	mov	%eax, %ecx
+	shr	$2, %ecx
+	and	$3, %eax
+	mov	%eax, %r11d
+	lea	(%rcx,%rcx,4), %ecx
+	lea	gface(%rip), %rdx
+	add	%rcx, %rdx
+	movzbl	4(%rdx), %r8d			/* apex */
+	movzbl	(%rdx,%rax), %r9d		/* corner j */
+	lea	1(%rax), %r10d
+	and	$3, %r10d
+	movzbl	(%rdx,%r10), %r10d		/* corner j + 1 */
+	shl	$4, %r8
+	shl	$4, %r9
+	shl	$4, %r10
+	lea	gv(%rip), %rdx
+	movups	(%rdx,%r8), %xmm0		/* A */
+	movups	(%rdx,%r9), %xmm1
+	movups	(%rdx,%r10), %xmm2
+	subps	%xmm0, %xmm1			/* B - A */
+	subps	%xmm0, %xmm2			/* C - A */
+	movaps	%xmm1, %xmm3			/* n = (B - A) x (C - A) */
+	shufps	$0xc9, %xmm3, %xmm3		/* (y, z, x) */
+	movaps	%xmm2, %xmm4
+	shufps	$0xd2, %xmm4, %xmm4		/* (z, x, y) */
+	mulps	%xmm4, %xmm3
+	movaps	%xmm1, %xmm5
+	shufps	$0xd2, %xmm5, %xmm5
+	movaps	%xmm2, %xmm6
+	shufps	$0xc9, %xmm6, %xmm6
+	mulps	%xmm6, %xmm5
+	subps	%xmm5, %xmm3
+	movaps	%xmm3, %xmm4
+	dpps	$0x71, %xmm0, %xmm4		/* n . A */
+	xorps	%xmm5, %xmm5
+	test	%r14d, %r14d
+	jnz	gfront
+	comiss	%xmm5, %xmm4			/* pass 1: back faces only */
+	jb	gnext
+	mov	%r11d, %r15d			/* colour 1 or 2 */
+	and	$1, %r15d
+	inc	%r15d
+	jmp	gdraw
+gfront:
+	comiss	%xmm5, %xmm4			/* pass 2: front faces only */
+	jae	gnext
+	movaps	%xmm3, %xmm6			/* light = 15 max(0, n.L / |n|) */
+	dpps	$0x71, %xmm3, %xmm6
+	sqrtss	%xmm6, %xmm6
+	movaps	%xmm3, %xmm7
+	dpps	$0x71, v_gl(%rip), %xmm7
+	divss	%xmm6, %xmm7
+	maxss	%xmm5, %xmm7
+	mulss	f_15(%rip), %xmm7
+	cvttss2si %xmm7, %eax
+	mov	%r11d, %r15d
+	and	$1, %r15d
+	shl	$4, %r15d
+	or	%eax, %r15d
+	shl	$2, %r15d
+gdraw:
+	lea	gp(%rip), %rdx
+	movss	(%rdx,%r8), %xmm0
+	movss	4(%rdx,%r8), %xmm1
+	movss	(%rdx,%r9), %xmm2
+	movss	4(%rdx,%r9), %xmm3
+	movss	(%rdx,%r10), %xmm4
+	movss	4(%rdx,%r10), %xmm5
+	call	tri
+gnext:
+	incl	gk(%rip)
+	cmpl	$24, gk(%rip)
+	jb	gtri
+	inc	%r14d
+	cmp	$2, %r14d
+	jb	gpass
+
+	call	fadelvl
+	lea	gpal(%rip), %rsi
+	call	lvlpal
+	jmp	blit8
+
+/* Swap vertices (xa, ya) and (xb, yb) if yb < ya. */
+.macro tswap xa, ya, xb, yb
+	comiss	\ya, \yb
+	jae	.Ltsw\@
+	movaps	\xa, %xmm6
+	movaps	\xb, \xa
+	movaps	%xmm6, \xb
+	movaps	\ya, %xmm6
+	movaps	\yb, \ya
+	movaps	%xmm6, \yb
+.Ltsw\@:
+.endm
+
+/*
+ * Fill the triangle (xmm0, xmm1), (xmm2, xmm3), (xmm4, xmm5) in ibuf with
+ * byte r15b, stored (r14d = 0) or OR-ed (r14d = 1). Classic scanline
+ * filling: sort the vertices by y, then each row from the top vertex to
+ * the bottom one is a horizontal span between the long edge (v0-v2) and
+ * one of the two short ones (v0-v1 above v1, v1-v2 below). A pixel is
+ * inside when its centre (x + 0.5, y + 0.5) is: neighbour triangles then
+ * never overlap nor leave gaps. Clobbers xmm0-xmm12, rax-rdx, rdi, r9, r10.
+ */
+tri:
+	tswap	%xmm0, %xmm1, %xmm2, %xmm3
+	tswap	%xmm2, %xmm3, %xmm4, %xmm5
+	tswap	%xmm0, %xmm1, %xmm2, %xmm3
+	movss	%xmm5, %xmm6			/* slopes dx/dy, 0 if flat */
+	subss	%xmm1, %xmm6
+	comiss	f_zero(%rip), %xmm6
+	jbe	tdone
+	movss	%xmm4, %xmm7
+	subss	%xmm0, %xmm7
+	divss	%xmm6, %xmm7			/* long edge v0-v2 */
+	xorps	%xmm8, %xmm8
+	movss	%xmm3, %xmm6
+	subss	%xmm1, %xmm6
+	comiss	f_zero(%rip), %xmm6
+	jbe	1f
+	movss	%xmm2, %xmm8
+	subss	%xmm0, %xmm8
+	divss	%xmm6, %xmm8			/* v0-v1 */
+1:	xorps	%xmm9, %xmm9
+	movss	%xmm5, %xmm6
+	subss	%xmm3, %xmm6
+	comiss	f_zero(%rip), %xmm6
+	jbe	2f
+	movss	%xmm4, %xmm9
+	subss	%xmm2, %xmm9
+	divss	%xmm6, %xmm9			/* v1-v2 */
+2:	movss	%xmm1, %xmm6			/* rows ceil(y0 - 0.5) .. */
+	subss	f_half(%rip), %xmm6
+	roundss	$2, %xmm6, %xmm6
+	cvtss2si %xmm6, %r9d
+	movss	%xmm5, %xmm6			/* .. ceil(y2 - 0.5) - 1 */
+	subss	f_half(%rip), %xmm6
+	roundss	$2, %xmm6, %xmm6
+	cvtss2si %xmm6, %r10d
+	clampi	%r9d, height(%rip)
+	clampi	%r10d, height(%rip)
+	cmp	%r10d, %r9d
+	jge	tdone
+trrow:
+	cvtsi2ss %r9d, %xmm10			/* row centre */
+	addss	f_half(%rip), %xmm10
+	movss	%xmm10, %xmm11			/* xa on the long edge */
+	subss	%xmm1, %xmm11
+	mulss	%xmm7, %xmm11
+	addss	%xmm0, %xmm11
+	comiss	%xmm3, %xmm10
+	jae	3f
+	movss	%xmm10, %xmm12			/* xb on v0-v1 */
+	subss	%xmm1, %xmm12
+	mulss	%xmm8, %xmm12
+	addss	%xmm0, %xmm12
+	jmp	4f
+3:	movss	%xmm10, %xmm12			/* xb on v1-v2 */
+	subss	%xmm3, %xmm12
+	mulss	%xmm9, %xmm12
+	addss	%xmm2, %xmm12
+4:	movss	%xmm11, %xmm6
+	minss	%xmm12, %xmm6
+	maxss	%xmm12, %xmm11
+	subss	f_half(%rip), %xmm6
+	roundss	$2, %xmm6, %xmm6
+	cvtss2si %xmm6, %ecx
+	subss	f_half(%rip), %xmm11
+	roundss	$2, %xmm11, %xmm11
+	cvtss2si %xmm11, %edx
+	clampi	%ecx, width(%rip)
+	clampi	%edx, width(%rip)
+	cmp	%edx, %ecx
+	jge	7f
+	mov	%r9d, %eax
+	imul	width(%rip), %eax
+	mov	ibuf(%rip), %rdi
+	add	%rax, %rdi
+	test	%r14d, %r14d
+	jnz	6f
+5:	mov	%r15b, (%rdi,%rcx)
+	inc	%ecx
+	cmp	%edx, %ecx
+	jb	5b
+	jmp	7f
+6:	or	%r15b, (%rdi,%rcx)
+	inc	%ecx
+	cmp	%edx, %ecx
+	jb	6b
+7:	inc	%r9d
+	cmp	%r10d, %r9d
+	jb	trrow
+tdone:
+	ret
+
+/*
+ * Voxel landscape, as in early-90s flight games. The terrain is two
+ * 256x256 maps built at startup: hmap (height of each point) and cmap
+ * (its colour). For each screen column, a ray goes from the camera over
+ * the map; at each step at depth z the terrain point under the ray is
+ * projected: y = horizon + (camera height - height) * ky / z. Steps go
+ * from near to far, and a column only draws the part that sticks out
+ * above what nearer steps already drew (ybuf, the top of what is drawn),
+ * so there is no need for a depth buffer. Far steps fade into the sky
+ * colour: the byte drawn is fog band (0-6) * 32 + colour (0-31); band 7
+ * is the sky gradient.
+ */
+voxel:
+	mov	height(%rip), %eax		/* horizon at 0.3 h */
+	imul	$3, %eax
+	xor	%edx, %edx
+	mov	$10, %ecx
+	div	%ecx
+	mov	%eax, vhor(%rip)
+	mov	ibuf(%rip), %rdi		/* sky: 224 + 31 y / horizon */
+	xor	%r12d, %r12d
+1:	mov	%r12d, %eax
+	imul	$31, %eax
+	xor	%edx, %edx
+	divl	vhor(%rip)
+	cmp	$31, %eax
+	jbe	2f
+	mov	$31, %eax
+2:	add	$224, %eax
+	mov	width(%rip), %ecx
+	rep stosb
+	inc	%r12d
+	cmp	height(%rip), %r12d
+	jb	1b
+
+	/*
+	 * Camera: x = 0.03 t texels, y = 128 + 40 sin(t / 2000), so it
+	 * flies along x and weaves; the heading follows the path:
+	 * atan2(dy/dt, dx/dt) = atan2(0.02 cos(t / 2000), 0.03).
+	 */
+	imul	$1966, t(%rip), %eax
+	mov	%eax, vpx(%rip)
+	fildl	t(%rip)
+	fmuls	f_vw(%rip)
+	fsin
+	fmuls	f_v40(%rip)
+	fistpl	vpy(%rip)
+	addl	$(128 << 16), vpy(%rip)
+	fildl	t(%rip)
+	fmuls	f_vw(%rip)
+	fcos
+	fmuls	f_v02(%rip)
+	flds	f_v03(%rip)
+	fpatan
+	fsc	vcs
+	fildl	t(%rip)				/* altitude 250 + 15 sin */
+	fmuls	f_vh(%rip)
+	fsin
+	fmuls	f_v15(%rip)
+	fistpl	tmp(%rip)
+	mov	tmp(%rip), %eax
+	add	$250, %eax
+	mov	%eax, vcamh(%rip)
+	mov	height(%rip), %eax		/* ky = 0.6 h */
+	imul	$3, %eax
+	xor	%edx, %edx
+	mov	$5, %ecx
+	div	%ecx
+	mov	%eax, vky(%rip)
+	cvtsi2ssl width(%rip), %xmm0
+	movss	f_two(%rip), %xmm1
+	divss	%xmm0, %xmm1
+	movss	%xmm1, vinvw(%rip)		/* 2 / w */
+
+	movl	$0, vcol(%rip)
+vcolumn:
+	/* Ray direction: forward + k * 0.75 * right, k = -1 .. 1. */
+	cvtsi2ssl vcol(%rip), %xmm0
+	addss	f_half(%rip), %xmm0
+	mulss	vinvw(%rip), %xmm0
+	subss	f_one(%rip), %xmm0
+	mulss	f_0_75(%rip), %xmm0		/* k * 0.75 */
+	movss	vcs(%rip), %xmm1		/* dx = cos - sin k */
+	movss	vcs+4(%rip), %xmm2
+	mulss	%xmm0, %xmm2
+	subss	%xmm2, %xmm1
+	mulss	f_65536(%rip), %xmm1
+	cvtss2si %xmm1, %r8d
+	movss	vcs+4(%rip), %xmm1		/* dy = sin + cos k */
+	movss	vcs(%rip), %xmm2
+	mulss	%xmm0, %xmm2
+	addss	%xmm2, %xmm1
+	mulss	f_65536(%rip), %xmm1
+	cvtss2si %xmm1, %r9d
+
+	mov	height(%rip), %r10d		/* ybuf: nothing drawn yet */
+	mov	ibuf(%rip), %r11
+	mov	vcol(%rip), %eax
+	add	%rax, %r11			/* top of this column */
+	mov	vpx(%rip), %r12d
+	mov	vpy(%rip), %r13d
+	mov	vcamh(%rip), %r14d
+	mov	vky(%rip), %r15d
+	mov	width(%rip), %ebx
+	lea	hmap(%rip), %rsi
+	lea	vzt(%rip), %rbp
+	mov	nz(%rip), %ecx
+vstep:
+	mov	(%rbp), %eax			/* z, 16.16 */
+	movslq	%r8d, %rdx			/* map x = (px + dx z) >> 16 */
+	imul	%rax, %rdx
+	sar	$16, %rdx
+	add	%r12d, %edx
+	shr	$16, %edx
+	movzbl	%dl, %edx
+	movslq	%r9d, %rdi			/* map y */
+	imul	%rax, %rdi
+	sar	$16, %rdi
+	add	%r13d, %edi
+	shr	$8, %edi
+	and	$0xff00, %edi
+	or	%edx, %edi			/* map offset */
+	movzbl	(%rsi,%rdi), %eax		/* height */
+	mov	%r14d, %edx			/* y = hor + (camh - h) ky / z */
+	sub	%eax, %edx
+	imul	%r15d, %edx
+	movslq	%edx, %rdx
+	mov	4(%rbp), %eax			/* 65536 / z */
+	imul	%rax, %rdx
+	sar	$16, %rdx
+	add	vhor(%rip), %edx
+	cmp	%r10d, %edx			/* hidden by nearer terrain */
+	jge	vnext
+	test	%edx, %edx
+	jns	3f
+	xor	%edx, %edx
+3:	movzbl	65536(%rsi,%rdi), %eax		/* cmap follows hmap */
+	or	8(%rbp), %al			/* fog band */
+	sub	%edx, %r10d			/* rows y .. ybuf - 1 */
+	movslq	%edx, %rdi
+	imul	%rbx, %rdi
+	add	%r11, %rdi
+4:	mov	%al, (%rdi)
+	add	%rbx, %rdi
+	dec	%r10d
+	jnz	4b
+	mov	%edx, %r10d
+	test	%r10d, %r10d			/* column full */
+	jz	vcoldone
+vnext:
+	add	$16, %rbp
+	dec	%ecx
+	jnz	vstep
+vcoldone:
+	incl	vcol(%rip)
+	mov	vcol(%rip), %eax
+	cmp	width(%rip), %eax
+	jb	vcolumn
+
+	call	fadelvl
+	lea	vpal(%rip), %rsi
+	call	lvlpal
+	jmp	blit8
+
+/*
+ * Value noise at (r12d, r13d), cells of 2^r14d texels, repeating every
+ * 256, seed r15d: a random value at each cell corner (from a hash of its
+ * coordinates), blended across the cell with a smooth curve.
+ * Returns eax = 0..255. Keeps rdi and r12-r15.
+ */
+.macro vhash ri, rj, out
+	imul	$374761393, \ri, \out
+	imul	$668265263, \rj, %eax
+	add	%eax, \out
+	add	%r15d, \out
+	mov	\out, %eax
+	shr	$13, %eax
+	xor	%eax, \out
+	imul	$1274126177, \out, \out
+	shr	$24, \out
+.endm
+
+/* w (0..255) => w^2 (3 - 2w) smoothstep, still 0..255 */
+.macro smooth r
+	mov	\r, %eax
+	imul	\r, %eax
+	mov	$768, %edx
+	sub	\r, %edx
+	sub	\r, %edx
+	imul	%edx, %eax
+	shr	$16, %eax
+	mov	%eax, \r
+.endm
+
+vnoise:
+	mov	%r14d, %ecx
+	mov	$256, %r8d
+	shr	%cl, %r8d
+	dec	%r8d				/* corner index mask */
+	mov	%r12d, %r9d
+	shr	%cl, %r9d			/* i0 */
+	mov	%r13d, %r10d
+	shr	%cl, %r10d			/* j0 */
+	mov	$1, %eax
+	shl	%cl, %eax
+	dec	%eax
+	mov	%r12d, %r11d			/* position in the cell */
+	and	%eax, %r11d
+	mov	%r13d, %ebx
+	and	%eax, %ebx
+	mov	$8, %ecx			/* scaled to 0..255 */
+	sub	%r14d, %ecx
+	shl	%cl, %r11d
+	shl	%cl, %ebx
+	smooth	%r11d
+	smooth	%ebx
+	lea	1(%r9), %esi			/* i1, j1 */
+	and	%r8d, %esi
+	lea	1(%r10), %ebp
+	and	%r8d, %ebp
+	vhash	%r9d, %r10d, %ecx		/* top: a + (b - a) wx */
+	vhash	%esi, %r10d, %edx
+	sub	%ecx, %edx
+	imul	%r11d, %edx
+	sar	$8, %edx
+	add	%edx, %ecx
+	vhash	%r9d, %ebp, %edx		/* bottom: c + (d - c) wx */
+	vhash	%esi, %ebp, %r8d
+	sub	%edx, %r8d
+	imul	%r11d, %r8d
+	sar	$8, %r8d
+	add	%r8d, %edx
+	sub	%ecx, %edx			/* top + (bottom - top) wy */
+	imul	%ebx, %edx
+	sar	$8, %edx
+	lea	(%rcx,%rdx), %eax
+	ret
+
+/*
+ * Build the voxel maps (once):
+ *   hmap = 4 octaves of value noise, cells 64, 32, 16, 8 texels with
+ *          amplitudes 120, 60, 30, 15: big hills with smaller bumps on
+ *          them (a "fractal" terrain); below 80 it is flat water.
+ *   cmap = band (water, grass, rock, snow by height) * 8 + light 0..7
+ *          from the slope (height minus the next point's height).
+ *   vpal = the 32 colours x 7 fog bands, then 32 sky colours.
+ *   vzt  = the ray steps: z, 65536 / z and fog band, z from 1 to 600
+ *          with steps growing with z (far away, details are smaller
+ *          than a pixel anyway).
+ */
+mkvoxel:
+	lea	hmap(%rip), %rdi
+	xor	%r13d, %r13d
+1:	xor	%r12d, %r12d
+2:	movl	$0, vsum(%rip)
+	movl	$120, vamp(%rip)
+	mov	$6, %r14d
+3:	imul	$-1640531527, %r14d, %r15d	/* seed per octave */
+	call	vnoise
+	imul	vamp(%rip), %eax
+	shr	$8, %eax
+	add	%eax, vsum(%rip)
+	shrl	vamp(%rip)
+	dec	%r14d
+	cmp	$3, %r14d
+	jae	3b
+	mov	vsum(%rip), %eax
+	cmp	$80, %eax
+	jae	4f
+	mov	$80, %eax
+4:	mov	%al, (%rdi)
+	inc	%rdi
+	inc	%r12d
+	cmp	$256, %r12d
+	jb	2b
+	inc	%r13d
+	cmp	$256, %r13d
+	jb	1b
+
+	lea	hmap(%rip), %rsi		/* cmap */
+	xor	%ecx, %ecx
+5:	movzbl	(%rsi,%rcx), %eax
+	lea	257(%rcx), %edx			/* next point: x + 1, y + 1 */
+	movzwl	%dx, %edx
+	movzbl	(%rsi,%rdx), %edx
+	mov	%eax, %r8d
+	sub	%edx, %r8d
+	add	$4, %r8d			/* light = 4 + slope */
+	clampi	%r8d, $7
+	xor	%edx, %edx			/* band */
+	cmp	$80, %eax
+	je	6f				/* water: flat light */
+	inc	%edx
+	cmp	$115, %eax
+	jb	6f
+	inc	%edx
+	cmp	$165, %eax
+	jb	6f
+	inc	%edx
+6:	cmp	$80, %eax
+	jne	7f
+	mov	$4, %r8d
+7:	lea	(%r8,%rdx,8), %eax
+	mov	%al, 65536(%rsi,%rcx)
+	inc	%ecx
+	cmp	$65536, %ecx
+	jne	5b
+
+	/* vpal: terrain colour * (45 + 10 light)%, blended to fog by f/7 */
+	lea	vpal(%rip), %rdi
+	xor	%r12d, %r12d			/* fog band */
+8:	xor	%r13d, %r13d			/* colour */
+9:	mov	%r13d, %eax
+	shr	$3, %eax
+	lea	v_terr(%rip), %rdx
+	mov	(%rdx,%rax,4), %r9d
+	mov	%r13d, %r10d
+	and	$7, %r10d
+	imul	$10, %r10d
+	add	$45, %r10d
+	xor	%ebx, %ebx
+	mov	$16, %ecx
+10:	mov	%r9d, %eax			/* each channel, from R down */
+	shr	%cl, %eax
+	movzbl	%al, %eax
+	imul	%r10d, %eax
+	imul	$41, %eax			/* / 100 ~ * 41 / 4096 */
+	shr	$12, %eax
+	cmp	$255, %eax
+	jbe	11f
+	mov	$255, %eax
+11:	mov	$V_FOG, %edx
+	shr	%cl, %edx
+	movzbl	%dl, %edx
+	sub	%eax, %edx
+	imul	%r12d, %edx
+	imul	$37, %edx			/* / 7 ~ * 37 / 256 */
+	sar	$8, %edx
+	add	%edx, %eax
+	shl	%cl, %eax
+	or	%eax, %ebx
+	sub	$8, %ecx
+	jns	10b
+	mov	%ebx, (%rdi)
+	add	$4, %rdi
+	inc	%r13d
+	cmp	$32, %r13d
+	jb	9b
+	inc	%r12d
+	cmp	$7, %r12d
+	jb	8b
+	xor	%r13d, %r13d			/* sky: top colour to fog */
+12:	xor	%ebx, %ebx
+	mov	$16, %ecx
+13:	mov	$V_SKY, %eax
+	shr	%cl, %eax
+	movzbl	%al, %eax
+	mov	$V_FOG, %edx
+	shr	%cl, %edx
+	movzbl	%dl, %edx
+	sub	%eax, %edx
+	imul	%r13d, %edx
+	imul	$33, %edx			/* / 31 ~ * 33 / 1024 */
+	sar	$10, %edx
+	add	%edx, %eax
+	shl	%cl, %eax
+	or	%eax, %ebx
+	sub	$8, %ecx
+	jns	13b
+	mov	%ebx, (%rdi)
+	add	$4, %rdi
+	inc	%r13d
+	cmp	$32, %r13d
+	jb	12b
+
+	lea	vzt(%rip), %rdi			/* ray steps */
+	xor	%ecx, %ecx
+	movss	f_one(%rip), %xmm0		/* z */
+14:	movss	%xmm0, %xmm1
+	mulss	f_65536(%rip), %xmm1
+	cvtss2si %xmm1, %eax
+	mov	%eax, (%rdi)
+	movss	f_65536(%rip), %xmm1
+	divss	%xmm0, %xmm1
+	cvtss2si %xmm1, %eax
+	mov	%eax, 4(%rdi)
+	movss	%xmm0, %xmm1			/* fog band = 7 z / 600 */
+	mulss	f_vfog(%rip), %xmm1
+	cvttss2si %xmm1, %eax
+	cmp	$6, %eax
+	jbe	15f
+	mov	$6, %eax
+15:	shl	$5, %eax
+	mov	%eax, 8(%rdi)
+	add	$16, %rdi
+	inc	%ecx
+	movss	%xmm0, %xmm1			/* z += 0.5 + z / 50 */
+	mulss	f_0_02(%rip), %xmm1
+	addss	f_half(%rip), %xmm1
+	addss	%xmm1, %xmm0
+	comiss	f_600(%rip), %xmm0
+	jb	14b
+	mov	%ecx, nz(%rip)
+	ret
+
+/*
+ * Dot morph: NDOTS points, as a sphere, then a torus, then the word
+ * FREEBSD (3 layers of the font's pixels). All three shapes are built at
+ * startup with the same number of points, so point i of one shape can
+ * slide to point i of the next: p = a + (b - a) s, with s going 0 => 1
+ * along a smooth curve. The sphere and torus spin; the word only sways.
+ * Each point is projected with perspective and drawn as a small square,
+ * brighter when nearer, keeping the brightest where points overlap.
+ */
+dots:
+	mov	ibuf(%rip), %rdi		/* black */
+	mov	width(%rip), %eax
+	imul	height(%rip), %eax
+	mov	%eax, %ecx
+	xor	%eax, %eax
+	rep stosb
+
+	fildl	t(%rip)				/* spin: around x and y */
+	fmuls	f_d1x(%rip)
+	fsc	dm1
+	fildl	t(%rip)
+	fmuls	f_d1y(%rip)
+	fsc	dm1+8
+	fldz					/* sway: y only, 0.35 sin */
+	fsc	dm2
+	fildl	t(%rip)
+	fmuls	f_d2(%rip)
+	fsin
+	fmuls	f_0_35(%rip)
+	fsc	dm2+8
+
+	/*
+	 * Morphs: sphere => torus at 2.0-3.5 s, torus => word at 5.5-7.0 s
+	 * into the scene.
+	 */
+	mov	t(%rip), %eax
+	sub	$T_DOTS, %eax
+	lea	dsph(%rip), %r13		/* from */
+	lea	dtor(%rip), %r14		/* to */
+	lea	dm1(%rip), %rbp			/* rotation of "to" */
+	sub	$2000, %eax
+	cmp	$1750, %eax
+	jl	1f
+	lea	dtor(%rip), %r13
+	lea	dtxt(%rip), %r14
+	lea	dm2(%rip), %rbp
+	sub	$3500, %eax
+1:	cvtsi2ss %eax, %xmm8			/* s = clamp(ms / 1500, 0, 1) */
+	mulss	f_inv1500(%rip), %xmm8
+	maxss	f_zero(%rip), %xmm8
+	minss	f_one(%rip), %xmm8
+	movss	%xmm8, %xmm0			/* smoothstep: s^2 (3 - 2 s) */
+	mulss	f_two(%rip), %xmm0
+	movss	f_three(%rip), %xmm1
+	subss	%xmm0, %xmm1
+	mulss	%xmm8, %xmm1
+	mulss	%xmm1, %xmm8
+
+	cvtsi2ssl height(%rip), %xmm15		/* focal length 0.9 h */
+	mulss	f_0_9(%rip), %xmm15
+	cvtsi2ssl width(%rip), %xmm14
+	mulss	f_half(%rip), %xmm14
+	cvtsi2ssl height(%rip), %xmm13
+	mulss	f_half(%rip), %xmm13
+	mov	height(%rip), %eax		/* dot size: h / 240, at least 2 */
+	xor	%edx, %edx
+	mov	$240, %ecx
+	div	%ecx
+	cmp	$2, %eax
+	jae	2f
+	mov	$2, %eax
+2:	mov	%eax, dsz(%rip)
+
+	xor	%r12d, %r12d
+dpoint:
+	mov	%r12, %rax
+	shl	$4, %rax
+	movss	(%r14,%rax), %xmm0		/* b = rotated "to" point */
+	movss	4(%r14,%rax), %xmm1
+	movss	8(%r14,%rax), %xmm2
+	mov	%rbp, %rsi
+	call	rotp
+	movss	%xmm0, %xmm9
+	movss	%xmm1, %xmm10
+	movss	%xmm2, %xmm11
+	mov	%r12, %rax
+	shl	$4, %rax
+	movss	(%r13,%rax), %xmm0		/* a = spun "from" point */
+	movss	4(%r13,%rax), %xmm1
+	movss	8(%r13,%rax), %xmm2
+	lea	dm1(%rip), %rsi
+	call	rotp
+	subss	%xmm0, %xmm9			/* p = a + (b - a) s */
+	mulss	%xmm8, %xmm9
+	addss	%xmm9, %xmm0
+	subss	%xmm1, %xmm10
+	mulss	%xmm8, %xmm10
+	addss	%xmm10, %xmm1
+	subss	%xmm2, %xmm11
+	mulss	%xmm8, %xmm11
+	addss	%xmm11, %xmm2
+	addss	f_3_4(%rip), %xmm2		/* 3.4 units in front of the eye */
+	movss	%xmm15, %xmm3
+	divss	%xmm2, %xmm3
+	mulss	%xmm3, %xmm0
+	addss	%xmm14, %xmm0
+	mulss	%xmm3, %xmm1
+	movss	%xmm13, %xmm4
+	subss	%xmm1, %xmm4
+	movss	f_5_2(%rip), %xmm5		/* brightness (5.2 - z) * 110 */
+	subss	%xmm2, %xmm5
+	mulss	f_110(%rip), %xmm5
+	cvttss2si %xmm5, %ebx
+	clampi	%ebx, $255
+	cvtss2si %xmm0, %ecx			/* top-left of the square */
+	cvtss2si %xmm4, %edx
+	mov	dsz(%rip), %eax
+	shr	$1, %eax
+	sub	%eax, %ecx
+	sub	%eax, %edx
+	mov	dsz(%rip), %r9d			/* rows */
+3:	cmp	height(%rip), %edx		/* unsigned: also rejects < 0 */
+	jae	6f
+	mov	%edx, %edi
+	imul	width(%rip), %edi
+	add	ibuf(%rip), %rdi
+	mov	dsz(%rip), %r10d		/* columns */
+	mov	%ecx, %r11d
+4:	cmp	width(%rip), %r11d
+	jae	5f
+	cmp	%bl, (%rdi,%r11)		/* keep the brightest */
+	jae	5f
+	mov	%bl, (%rdi,%r11)
+5:	inc	%r11d
+	dec	%r10d
+	jnz	4b
+6:	inc	%edx
+	dec	%r9d
+	jnz	3b
+	inc	%r12d
+	cmp	$NDOTS, %r12d
+	jb	dpoint
+
+	call	fadelvl
+	lea	dpal(%rip), %rsi
+	call	lvlpal
+	jmp	blit8
+
+/*
+ * Build the 3 dot shapes (x, y, z, 0 per point):
+ *   sphere: a "Fibonacci" sphere, points on a spiral at equal height
+ *           steps, turning by the golden angle (2.39996 rad) each time,
+ *           which spreads them evenly
+ *   torus:  64 rings around the main circle, 32 points around each ring
+ *   word:   the set pixels of "FREEBSD" in the scroller font, repeated in
+ *           3 layers 0.07 apart in depth
+ */
+mkdots:
+	lea	dsph(%rip), %rdi
+	xor	%ecx, %ecx
+1:	mov	%ecx, tmp(%rip)
+	lea	1(%rcx,%rcx), %eax		/* y = 1 - (2i + 1) / N */
+	cvtsi2ss %eax, %xmm1
+	mulss	f_invnd(%rip), %xmm1
+	movss	f_one(%rip), %xmm0
+	subss	%xmm1, %xmm0
+	movss	%xmm0, %xmm2			/* r = sqrt(1 - y^2) */
+	mulss	%xmm2, %xmm2
+	movss	f_one(%rip), %xmm3
+	subss	%xmm2, %xmm3
+	sqrtss	%xmm3, %xmm3
+	fildl	tmp(%rip)
+	fmuls	f_gold(%rip)
+	fsc	dtmp
+	movss	dtmp(%rip), %xmm4		/* x = r cos, z = r sin */
+	mulss	%xmm3, %xmm4
+	movss	dtmp+4(%rip), %xmm5
+	mulss	%xmm3, %xmm5
+	mulss	f_1_2(%rip), %xmm4
+	mulss	f_1_2(%rip), %xmm0
+	mulss	f_1_2(%rip), %xmm5
+	movss	%xmm4, (%rdi)
+	movss	%xmm0, 4(%rdi)
+	movss	%xmm5, 8(%rdi)
+	add	$16, %rdi
+	inc	%ecx
+	cmp	$NDOTS, %ecx
+	jb	1b
+
+	lea	dtor(%rip), %rdi		/* torus: R = 1, r = 0.4 */
+	xor	%ecx, %ecx
+2:	mov	%ecx, %eax
+	and	$63, %eax
+	mov	%eax, tmp(%rip)
+	fildl	tmp(%rip)
+	fmuls	f_2pi64(%rip)
+	fsc	dtmp				/* around the main circle */
+	mov	%ecx, %eax
+	shr	$6, %eax
+	mov	%eax, tmp(%rip)
+	fildl	tmp(%rip)
+	fmuls	f_2pi32(%rip)
+	fsc	dtmp+8				/* around the ring */
+	movss	dtmp+8(%rip), %xmm0		/* d = 1 + 0.4 cos v */
+	mulss	f_0_4(%rip), %xmm0
+	addss	f_one(%rip), %xmm0
+	movss	dtmp(%rip), %xmm1
+	mulss	%xmm0, %xmm1
+	movss	%xmm1, (%rdi)			/* x = d cos u */
+	movss	dtmp+12(%rip), %xmm1
+	mulss	f_0_4(%rip), %xmm1
+	movss	%xmm1, 4(%rdi)			/* y = 0.4 sin v */
+	mulss	dtmp+4(%rip), %xmm0
+	movss	%xmm0, 8(%rdi)			/* z = d sin u */
+	add	$16, %rdi
+	inc	%ecx
+	cmp	$NDOTS, %ecx
+	jb	2b
+
+	/* Word: list the set pixels (column, row) of the 7 letters. */
+	lea	wpix(%rip), %rdi
+	xor	%r8d, %r8d			/* letter */
+3:	lea	s_free(%rip), %rax
+	movzbl	(%rax,%r8), %eax
+	sub	$32, %eax
+	shl	$6, %eax
+	lea	font(%rip), %rsi
+	add	%rax, %rsi
+	xor	%r9d, %r9d			/* row */
+4:	movzwl	(%rsi,%r9,2), %eax
+	xor	%r10d, %r10d			/* column */
+5:	mov	$15, %ecx
+	sub	%r10d, %ecx
+	bt	%ecx, %eax
+	jnc	6f
+	mov	%r8d, %edx			/* x = letter * 16 + column */
+	shl	$4, %edx
+	add	%r10d, %edx
+	mov	%dx, (%rdi)
+	mov	%r9w, 2(%rdi)
+	add	$4, %rdi
+6:	inc	%r10d
+	cmp	$16, %r10d
+	jb	5b
+	inc	%r9d
+	cmp	$32, %r9d
+	jb	4b
+	inc	%r8d
+	cmp	$7, %r8d
+	jb	3b
+	lea	wpix(%rip), %rax
+	sub	%rax, %rdi
+	shr	$2, %rdi
+	mov	%edi, %r8d			/* number of pixels */
+
+	lea	dtxt(%rip), %rdi
+	xor	%ecx, %ecx
+7:	mov	%ecx, %eax			/* pixel i mod n, layer i / n */
+	xor	%edx, %edx
+	div	%r8d
+	lea	wpix(%rip), %rsi
+	movswl	(%rsi,%rdx,4), %r9d
+	movswl	2(%rsi,%rdx,4), %r10d
+	sub	$56, %r9d			/* centre: 7 letters * 16 / 2 */
+	cvtsi2ss %r9d, %xmm0
+	addss	f_half(%rip), %xmm0
+	mulss	f_inv38(%rip), %xmm0
+	mov	$16, %edx			/* rows 0-31, y up */
+	sub	%r10d, %edx
+	cvtsi2ss %edx, %xmm1
+	subss	f_half(%rip), %xmm1
+	mulss	f_inv38(%rip), %xmm1
+	cvtsi2ss %eax, %xmm2
+	subss	f_one(%rip), %xmm2
+	mulss	f_0_07(%rip), %xmm2
+	movss	%xmm0, (%rdi)
+	movss	%xmm1, 4(%rdi)
+	movss	%xmm2, 8(%rdi)
+	add	$16, %rdi
+	inc	%ecx
+	cmp	$NDOTS, %ecx
+	jb	7b
+
+	lea	dpal(%rip), %rdi		/* dpal: blue to white */
+	xor	%ecx, %ecx
+8:	mov	%ecx, %eax			/* R = b^2 / 256 */
+	imul	%ecx, %eax
+	shr	$8, %eax
+	shl	$16, %eax
+	lea	255(%rcx), %edx			/* G = b (b + 255) / 512 */
+	imul	%ecx, %edx
+	shr	$9, %edx
+	shl	$8, %edx
+	or	%edx, %eax
+	or	%ecx, %eax			/* B = b */
+	mov	%eax, (%rdi,%rcx,4)
+	inc	%ecx
+	cmp	$256, %ecx
+	jb	8b
+	ret
+
+/*
+ * Fire. A grid of heat values, one per k x k block of pixels (k = h / 270)
+ * with 2 hidden rows at the bottom. At each step, every cell takes the
+ * average of 4 cells below it, minus a random 0 to 7: heat rises and
+ * cools down unevenly, which makes the flames flicker. The
+ * hidden rows get random hot spots (the fuel) and the cells under the
+ * letters of the message are kept at full heat, so the letters burn.
+ * The fuel stops after 2 bars: only the letters keep burning.
+ * Steps run at 62.5 per second whatever the frame rate: each frame runs
+ * the steps needed to catch up with t, from a fixed random seed, so a
+ * given t always gives the same picture.
+ */
+fire:
+	mov	height(%rip), %eax		/* k = max(1, h / 270) */
+	xor	%edx, %edx
+	mov	$270, %ecx
+	div	%ecx
+	test	%eax, %eax
+	jnz	1f
+	inc	%eax
+1:	mov	%eax, fk(%rip)
+	mov	%eax, %ecx
+	mov	width(%rip), %eax
+	xor	%edx, %edx
+	div	%ecx
+	mov	%eax, fw(%rip)
+	mov	height(%rip), %eax
+	xor	%edx, %edx
+	div	%ecx
+	add	$2, %eax
+	mov	%eax, fh(%rip)
+
+	mov	t(%rip), %eax			/* steps due: (t - T_FIRE) / 16 */
+	sub	$T_FIRE, %eax
+	shr	$4, %eax
+	inc	%eax
+	mov	%eax, ftarget(%rip)
+	cmpl	$0, finit(%rip)			/* first frame, or t went back */
+	je	2f
+	cmp	fsteps(%rip), %eax
+	jae	3f
+2:	movl	$1, finit(%rip)
+	movl	$0, fsteps(%rip)
+	movl	$12345, fseed(%rip)
+	mov	fbufp(%rip), %rdi
+	mov	fw(%rip), %ecx
+	imul	fh(%rip), %ecx
+	xor	%eax, %eax
+	rep stosb
+3:	mov	fsteps(%rip), %eax
+	cmp	ftarget(%rip), %eax
+	jae	4f
+	call	firestep
+	incl	fsteps(%rip)
+	jmp	3b
+4:
+	call	fadelvl
+	lea	fpal(%rip), %rsi
+	call	lvlpal
+
+	/* Draw: each cell becomes a k x k block. */
+	lea	curpal(%rip), %r8
+	mov	dst(%rip), %rdi
+	mov	fbufp(%rip), %rsi
+	mov	width(%rip), %ebx
+	xor	%r12d, %r12d			/* screen row */
+	mov	fk(%rip), %r13d			/* rows left in this cell row */
+5:	xor	%ecx, %ecx
+	mov	%rsi, %r9
+	mov	fk(%rip), %r10d
+6:	movzbl	(%r9), %eax
+	test	%eax, %eax			/* no heat: let the old scene */
+	jnz	11f				/* show during the transition */
+	cmpl	$0, mskip(%rip)
+	jne	12f
+11:	mov	(%r8,%rax,4), %eax
+	mov	%eax, (%rdi,%rcx,4)
+12:	dec	%r10d
+	jnz	7f
+	inc	%r9
+	mov	fk(%rip), %r10d
+7:	inc	%ecx
+	cmp	%ebx, %ecx
+	jb	6b
+	mov	dumb+drm_mode_create_dumb_pitch(%rip), %eax
+	add	%rax, %rdi
+	dec	%r13d
+	jnz	8f
+	mov	fw(%rip), %eax
+	add	%rax, %rsi
+	mov	fk(%rip), %r13d
+8:	inc	%r12d
+	cmp	height(%rip), %r12d
+	jb	5b
+	ret
+
+/* One fire step, see fire. */
+firestep:
+	mov	fseed(%rip), %r11d
+	mov	fbufp(%rip), %rdi
+	mov	fw(%rip), %ebx
+	mov	fh(%rip), %r12d
+	sub	$2, %r12d			/* rows that rise */
+1:	lea	(%rdi,%rbx), %rsi		/* the row below */
+	lea	(%rsi,%rbx), %r8		/* two rows below */
+	mov	$1, %ecx
+2:	movzbl	-1(%rsi,%rcx), %eax		/* (3 below + 1 further) / 4 */
+	movzbl	(%rsi,%rcx), %edx
+	add	%edx, %eax
+	movzbl	1(%rsi,%rcx), %edx
+	add	%edx, %eax
+	movzbl	(%r8,%rcx), %edx
+	add	%edx, %eax
+	shr	$2, %eax
+	imul	$1103515245, %r11d, %r11d	/* cooling: random 0 .. 7 */
+	add	$12345, %r11d
+	mov	%r11d, %edx
+	shr	$29, %edx
+	sub	%edx, %eax
+	jns	3f
+	xor	%eax, %eax
+3:	mov	%al, (%rdi,%rcx)
+	inc	%ecx
+	lea	-1(%rbx), %edx
+	cmp	%edx, %ecx
+	jb	2b
+	add	%rbx, %rdi
+	dec	%r12d
+	jnz	1b
+	mov	%r11d, fseed(%rip)
+
+	/* rdi = the 2 hidden rows: random 0 or 255 for the first 2 bars */
+	xor	%r9d, %r9d
+	mov	fsteps(%rip), %eax
+	shl	$4, %eax
+	cmp	$(2 * BAR_MS), %eax
+	jae	4f
+	mov	$255, %r9d
+4:	lea	(%rbx,%rbx), %ecx
+5:	imul	$1103515245, fseed(%rip), %eax	/* same generator as the hat */
+	add	$12345, %eax
+	mov	%eax, fseed(%rip)
+	sar	$31, %eax			/* top bit: 0 or -1 */
+	and	%r9d, %eax
+	mov	%al, (%rdi)
+	inc	%rdi
+	dec	%ecx
+	jnz	5b
+
+	mov	fh(%rip), %edx			/* burning letters */
+	shr	$1, %edx
+	sub	$72, %edx
+	lea	s_pow(%rip), %rsi
+	mov	$9, %ecx
+	call	fireline
+	mov	fh(%rip), %edx
+	shr	$1, %edx
+	add	$4, %edx
+	lea	s_srv(%rip), %rsi
+	mov	$8, %ecx
+	jmp	fireline
+
+/*
+ * Set to full heat the cells under the ecx letters at rsi, centred, top
+ * cell row edx, each font pixel covering 2 x 2 cells.
+ */
+fireline:
+	mov	fw(%rip), %ebx
+	mov	%ecx, %eax
+	shl	$5, %eax
+	mov	%ebx, %r8d
+	sub	%eax, %r8d
+	shr	$1, %r8d			/* first cell column */
+	imul	%ebx, %edx
+	mov	fbufp(%rip), %rdi
+	add	%rdx, %rdi
+	add	%r8, %rdi
+1:	movzbl	(%rsi), %eax
+	sub	$32, %eax
+	shl	$6, %eax
+	lea	font(%rip), %r9
+	add	%rax, %r9
+	mov	%rdi, %r10
+	xor	%r11d, %r11d			/* font row */
+2:	movzwl	(%r9,%r11,2), %eax
+	xor	%edx, %edx			/* font column */
+3:	test	$0x8000, %eax
+	jz	4f
+	lea	(%r10,%rdx,2), %r12
+	movw	$0xffff, (%r12)
+	movw	$0xffff, (%r12,%rbx)
+4:	shl	$1, %eax
+	inc	%edx
+	cmp	$16, %edx
+	jb	3b
+	lea	(%r10,%rbx,2), %r10
+	inc	%r11d
+	cmp	$32, %r11d
+	jb	2b
+	add	$32, %rdi
+	inc	%rsi
+	dec	%ecx
+	jnz	1b
+	ret
+
+/* Startup for the later scenes: buffers, maps, shapes and palettes. */
+mkscenes:
+	mov	width(%rip), %esi		/* ibuf, then the fire grid: */
+	mov	height(%rip), %eax		/* w x (h + 4) bytes each */
+	add	$4, %eax
+	imul	%eax, %esi
+	mov	%esi, tmp(%rip)
+	add	%esi, %esi
+	xor	%edi, %edi
+	mov	$PROT_RW, %edx
+	mov	$MAP_ANON_PRIVATE, %r10d
+	mov	$-1, %r8d
+	xor	%r9d, %r9d
+	mov	$SYS_mmap, %eax
+	try	19
+	mov	%rax, ibuf(%rip)
+	mov	tmp(%rip), %edx
+	add	%rdx, %rax
+	mov	%rax, fbufp(%rip)
+	call	mkvoxel
+	call	mkdots
+
+	/* gpal 0-127: front colour * light, mixed 5/8 front + 3/8 back */
+	lea	gpal(%rip), %rdi
+	xor	%r12d, %r12d
+1:	mov	%r12d, %eax
+	and	$3, %eax
+	lea	v_gback(%rip), %rdx
+	mov	(%rdx,%rax,4), %r8d
+	mov	%r12d, %eax
+	shr	$6, %eax
+	lea	v_gfront(%rip), %rdx
+	mov	(%rdx,%rax,4), %r9d
+	mov	%r12d, %r10d			/* light 6 .. 21 of 21 */
+	shr	$2, %r10d
+	and	$15, %r10d
+	add	$6, %r10d
+	xor	%ebx, %ebx
+	mov	$16, %ecx
+2:	mov	%r9d, %eax
+	shr	%cl, %eax
+	movzbl	%al, %eax
+	imul	%r10d, %eax
+	imul	$3121, %eax			/* / 21 ~ * 3121 / 65536 */
+	shr	$16, %eax
+	imul	$5, %eax
+	mov	%r8d, %edx
+	shr	%cl, %edx
+	movzbl	%dl, %edx
+	imul	$3, %edx
+	add	%edx, %eax
+	shr	$3, %eax
+	shl	%cl, %eax
+	or	%eax, %ebx
+	sub	$8, %ecx
+	jns	2b
+	mov	%ebx, (%rdi,%r12,4)
+	inc	%r12d
+	cmp	$128, %r12d
+	jb	1b
+3:	lea	-128(%r12), %eax		/* 128-255: background, purple */
+	mov	%eax, %edx			/* (g / 4, g / 8, 30 + g / 2) */
+	shr	$2, %edx
+	shl	$16, %edx
+	mov	%eax, %ecx
+	shr	$3, %ecx
+	shl	$8, %ecx
+	or	%ecx, %edx
+	shr	$1, %eax
+	add	$30, %eax
+	or	%eax, %edx
+	mov	%edx, (%rdi,%r12,4)
+	inc	%r12d
+	cmp	$256, %r12d
+	jb	3b
+
+	lea	fpal(%rip), %rdi		/* fpal: black, red, yellow, white */
+	xor	%ecx, %ecx
+4:	lea	(%rcx,%rcx,2), %eax		/* R = 3i */
+	clampi	%eax, $255
+	shl	$16, %eax
+	lea	-85(%rcx), %edx			/* G = 3 (i - 85) */
+	imul	$3, %edx
+	clampi	%edx, $255
+	shl	$8, %edx
+	or	%edx, %eax
+	lea	-232(%rcx), %edx		/* B = 11 (i - 232): white only */
+	imul	$11, %edx			/* for the letters (255) */
+	clampi	%edx, $255
+	or	%edx, %eax
+	mov	%eax, (%rdi,%rcx,4)
+	inc	%ecx
+	cmp	$256, %ecx
+	jb	4b
+	ret
+
+/*
  * Child process: techno synthesizer. Never returns.
  *
- * The song is 4 bars of 16 steps over Am F C G at 128 BPM. A beat is
- * 4 steps; the position in the beat (step % 4) picks the instruments:
+ * The song is a 4-bar loop of 16 steps per bar at 128 BPM, over Am F C G
+ * or Dm Bb F C. The song table gives, per bar, the chord sequence and
+ * which instruments play, so the music changes with the scenes. A beat
+ * is 4 steps; the position in the beat (step % 4) picks the instruments:
  *   0: kick  = sine starting at 180 Hz, pitch falls to 55 Hz, then rings
  *              with an exponential decay through position 1 (~200 ms)
  *   2-3: bass = saw + sine sub, two octaves below the chord root,
@@ -1414,12 +3172,18 @@ mstep:
 	cmp	$NSTEPS, %r13d
 	jae	mdone
 	lea	sintab(%rip), %rsi		/* write() below reuses rsi */
-	mov	%r13d, %eax			/* rbx = chords[bar % 4] */
+	mov	%r13d, %eax			/* this bar's instruments */
 	shr	$4, %eax
-	and	$3, %eax
+	lea	song(%rip), %rdx
+	movzbl	(%rdx,%rax), %edx
+	mov	%edx, mflags(%rip)
+	and	$3, %eax			/* rbx = chords[bar % 4] */
 	shl	$4, %eax
 	lea	chords(%rip), %rbx
-	add	%rax, %rbx
+	test	$M_CHB, %edx
+	jz	1f
+	lea	chordsb(%rip), %rbx
+1:	add	%rax, %rbx
 	mov	%r13d, %eax
 	and	$3, %eax
 	mov	(%rbx,%rax,4), %r8d		/* lead inc, one octave up */
@@ -1434,6 +3198,8 @@ mstep:
 1:
 	test	%ebp, %ebp			/* on the beat: restart the kick */
 	jnz	2f
+	testb	$M_KICK, mflags(%rip)
+	jz	2f
 	movl	$KICK_INC, kinc(%rip)
 	movl	$0, kphase(%rip)
 	movl	$KICK_AMP, kamp(%rip)
@@ -1464,6 +3230,8 @@ msample:
 	shr	$10, %eax
 	sub	%eax, %r10d
 1:
+	testb	$M_BASS, mflags(%rip)
+	jz	msat
 	cmp	$2, %ebp			/* bass: positions 2 and 3 */
 	jb	msat
 	add	%r9d, %r15d
@@ -1504,6 +3272,8 @@ msat:
 	sar	$2, %rax			/* * 3/4: +/- 24576 */
 	mov	%eax, %ebx
 
+	testb	$M_LEAD, mflags(%rip)
+	jz	mhat
 	add	%r8d, %r14d			/* lead: +/- ecx/4 */
 	mov	%r14d, %edx
 	sar	$31, %edx			/* 0 or -1 from the top bit */
@@ -1513,9 +3283,14 @@ msat:
 	sub	%edx, %eax			/* negate when edx = -1 */
 	add	%eax, %ebx
 
-	cmp	$2, %ebp			/* hat: off-beat only */
+mhat:
+	testb	$M_HAT16, mflags(%rip)		/* hat: every 16th, */
+	jnz	3f
+	testb	$M_HAT, mflags(%rip)		/* or off-beat only */
+	jz	mmix
+	cmp	$2, %ebp
 	jne	mmix
-	mov	%ecx, %eax
+3:	mov	%ecx, %eax
 	sub	$(STEP_LEN - HAT_LEN), %eax	/* amplitude HAT_LEN => 0 */
 	jle	mmix
 	imul	$1103515245, noise(%rip), %edx	/* noise: linear congruential */
@@ -1576,6 +3351,23 @@ chords:
 	.long	15623838, 19685267, 23410256, 31248571	/* F:  F3 A3 C4 F4 */
 	.long	23410256, 29494793, 35075566, 46819617	/* C:  C4 E4 G4 C5 */
 	.long	17537783, 22095817, 26276252, 35075566	/* G:  G3 B3 D4 G4 */
+chordsb:
+	.long	26276252, 31248571, 39370534, 52553399	/* Dm: D4 F4 A4 D5 */
+	.long	20855645, 26276252, 31248571, 41711291	/* Bb: Bb3 D4 F4 Bb4 */
+	.long	15623838, 19685267, 23410256, 31248571	/* F:  F3 A3 C4 F4 */
+	.long	23410256, 29494793, 35075566, 46819617	/* C:  C4 E4 G4 C5 */
+
+/* Instruments per bar, one byte per bar (see M_*), following the scenes. */
+#define M_ALL	(M_KICK | M_BASS | M_HAT | M_LEAD)
+#define M_DRIVE	(M_KICK | M_BASS | M_HAT16 | M_LEAD)
+song:
+	.fill	18, 1, M_ALL			/* 0-17: plasma, tunnel */
+	.fill	4, 1, M_DRIVE			/* 18-21: rotozoomer */
+	.fill	4, 1, M_BASS | M_LEAD | M_CHB	/* 22-25: glenz, breakdown */
+	.fill	6, 1, M_DRIVE | M_CHB		/* 26-31: voxel */
+	.fill	6, 1, M_ALL			/* 32-37: dots */
+	.fill	2, 1, M_KICK | M_BASS | M_LEAD	/* 38-39: fire */
+	.fill	2, 1, M_LEAD			/* 40-41: outro */
 
 	.p2align 4
 v_body:	.float	0, 0, 0, 1			/* body: centre 0, radius 1 */
@@ -1613,6 +3405,62 @@ f_hx:	.float	-0.2784				/* half vector H */
 f_hy:	.float	0.3341
 f_hz:	.float	0.9005
 f_u:	.float	162.97466			/* 512 / pi */
+f_rw:	.float	0.0004				/* rotozoomer: rad per ms */
+f_zw:	.float	0.0006				/* zoom wave */
+f_0_4:	.float	0.4
+f_0_55:	.float	0.55
+f_rz:	.float	70778880			/* 1080 * 65536 */
+f_gax:	.float	0.00071				/* glenz spin, rad per ms */
+f_gay:	.float	0.00113
+f_gox:	.float	0.0005
+f_gd:	.float	5				/* glenz distance */
+f_15:	.float	15
+f_vw:	.float	0.0005				/* voxel path */
+f_v02:	.float	0.02
+f_v03:	.float	0.03
+f_v40:	.float	2621440				/* 40 * 65536 */
+f_vh:	.float	0.0009
+f_v15:	.float	15
+f_0_75:	.float	0.75
+f_65536: .float	65536
+f_vfog:	.float	0.0116667			/* 7 / 600 */
+f_0_02:	.float	0.02
+f_600:	.float	600
+f_two:	.float	2
+f_three: .float	3
+f_d1x:	.float	0.0008				/* dots spin */
+f_d1y:	.float	0.0013
+f_d2:	.float	0.0011
+f_0_35:	.float	0.35
+f_inv1500: .float 0.000666667
+f_0_9:	.float	0.9
+f_3_4:	.float	3.4
+f_5_2:	.float	5.2
+f_110:	.float	110
+f_invnd: .float	0.00048828125			/* 1 / NDOTS */
+f_gold:	.float	2.3999632			/* golden angle */
+f_1_2:	.float	1.2
+f_2pi64: .float	0.09817477
+f_2pi32: .float	0.19634954
+f_inv38: .float	0.0263158
+f_0_07:	.float	0.07
+	.p2align 4
+v_gl:	.float	-0.4, 0.5, -0.77, 0		/* glenz light direction */
+v_check: .long	0x182850, 0x3050a0		/* rotozoomer tile squares */
+v_gback: .long	0, 0x401060, 0x102050, 0	/* glenz back faces */
+v_gfront: .long	0xffffff, 0xff2030		/* glenz front faces */
+v_terr:	.long	0x1e3c8c, 0x2a7a2a, 0x7a6650, 0xe6e6f0	/* water .. snow */
+/* Glenz object: cube corners (bit 0: x, 1: y, 2: z), then face apexes. */
+gvtx:	.float	-1, -1, -1, 0,  1, -1, -1, 0, -1,  1, -1, 0,  1,  1, -1, 0
+	.float	-1, -1,  1, 0,  1, -1,  1, 0, -1,  1,  1, 0,  1,  1,  1, 0
+	.float	1.4, 0, 0, 0,  -1.4, 0, 0, 0,  0, 1.4, 0, 0,  0, -1.4, 0, 0
+	.float	0, 0, 1.4, 0,  0, 0, -1.4, 0
+/* Faces: 4 corners counterclockwise seen from outside, then the apex. */
+gface:	.byte	1, 3, 7, 5, 8,  0, 4, 6, 2, 9,  2, 6, 7, 3, 10
+	.byte	0, 1, 5, 4, 11,  4, 5, 7, 6, 12,  0, 2, 3, 1, 13
+s_free:	.ascii	"FREEBSD"
+s_pow:	.ascii	"THE POWER"
+s_srv:	.ascii	"TO SERVE"
 	.p2align 3
 d_32:	.double	32
 d_96:	.double	96
@@ -1620,9 +3468,8 @@ d_96:	.double	96
 /* Scroller text: ASCII 32..95 only (upper case), see font. */
 text:	.ascii	"GREETINGS FROM FREEBSD!    100% X86-64 ASSEMBLY, NO LIBC, "
 	.ascii	"NO LIBDRM, JUST SYSCALLS...    HELLO TO ALL "
-	.ascii	"SRC, PORTS AND DOC COMMITTERS, THE FREEBSD FOUNDATION, "
-	.ascii	"BEASTIE, AND OUR FRIENDS AT OPENBSD, NETBSD AND "
-	.ascii	"DRAGONFLY...    THE POWER TO SERVE!"
+	.ascii	"SRC, PORTS AND DOC COMMITTERS, THE FREEBSD FOUNDATION "
+	.ascii	"AND BEASTIE...    THE POWER TO SERVE!"
 	.set	textlen, . - text
 
 /* 16x32 glyphs of ASCII 32..95, 32 rows of 16 bits (bit 15 = left). */
@@ -1704,6 +3551,61 @@ shmap:	.space	4 * 33
 tun:	.space	8
 tex:	.space	256 * 256
 spal:	.space	4 * 256 * 64
+ibuf:	.space	8
+tile:	.space	4 * 256 * 256
+hmap:	.space	256 * 256
+cmap:	.space	256 * 256			/* must follow hmap */
+dsph:	.space	16 * NDOTS
+dtor:	.space	16 * NDOTS
+dtxt:	.space	16 * NDOTS
+vzt:	.space	16 * MAXNZ
+gv:	.space	16 * 14
+gp:	.space	16 * 14
+gm:	.space	16
+dm1:	.space	16
+dm2:	.space	16
+rcs:	.space	8
+vcs:	.space	8
+dtmp:	.space	16
+curpal:	.space	4 * 256
+gpal:	.space	4 * 256
+vpal:	.space	4 * 256
+dpal:	.space	4 * 256
+fpal:	.space	4 * 256
+wpix:	.space	4 * 7 * 16 * 32
+mflags:	.space	4
+gk:	.space	4
+gox:	.space	4
+nz:	.space	4
+vsum:	.space	4
+vamp:	.space	4
+vhor:	.space	4
+vpx:	.space	4
+vpy:	.space	4
+vcamh:	.space	4
+vky:	.space	4
+vinvw:	.space	4
+vcol:	.space	4
+dsz:	.space	4
+fk:	.space	4
+fw:	.space	4
+fh:	.space	4
+fsteps:	.space	4
+ftarget: .space	4
+fseed:	.space	4
+finit:	.space	4
+mtype:	.space	4
+mskip:	.space	4
+xlvl:	.space	4
+mlim:	.space	4
+mband:	.space	4
+mcx:	.space	4
+mcy:	.space	4
+mr2:	.space	4
+tcx:	.space	4
+tcy:	.space	4
+	.p2align 3
+fbufp:	.space	8
 #ifdef DUMP_FRAMES
 fbuf:	.space	1280 * 720 * 4
 #endif
