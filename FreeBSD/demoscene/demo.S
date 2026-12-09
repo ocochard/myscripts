@@ -12,7 +12,8 @@
  * Timeline, in bars of music (1.875 s): plasma + bouncing orb (0-11),
  * a tunnel opening from the centre (12) then full screen (13-17),
  * rotozoomer (18-21), glenz vectors (22-25), voxel landscape (26-31),
- * dot morph (32-37), fire (38-41), ending like an old CRT switched off.
+ * 3D fleet (32-37), dot morph (38-43), fire (44-47), ending like an old
+ * CRT switched off.
  * Two sine scrollers run on top: greetings first, then a text about the
  * effects.
  *
@@ -40,11 +41,14 @@
 #define T_ROTO		(18 * BAR_MS)	/* scene start times */
 #define T_GLENZ		(22 * BAR_MS)
 #define T_VOXEL		(26 * BAR_MS)
-#define T_DOTS		(32 * BAR_MS)
-#define T_FIRE		(38 * BAR_MS)
-#define DURATION_MS	(42 * BAR_MS)	/* 78.75 s */
+#define T_FLEET		(32 * BAR_MS)
+#define T_DOTS		(38 * BAR_MS)
+#define T_FIRE		(44 * BAR_MS)
+#define DURATION_MS	(48 * BAR_MS)	/* 90 s */
 #define T_OFF		(DURATION_MS - 1750)	/* CRT switch-off */
 #define NDOTS		2048		/* dot morph points */
+#define NSHIP		7		/* 3D fleet */
+#define NSTAR		400
 #define MAXNZ		512		/* voxel ray steps limit */
 #define V_FOG		0xa08cbe	/* voxel fog and horizon colour */
 #define V_SKY		0x141e5a	/* voxel sky colour, top */
@@ -94,7 +98,7 @@
 #define M_HAT16		8		/* hat on every 16th */
 #define M_LEAD		16
 #define M_CHB		32		/* second chord sequence */
-#define MFADE_STEP	(40 * 16)	/* music fade-out: the last 2 bars */
+#define MFADE_STEP	(46 * 16)	/* music fade-out: the last 2 bars */
 #define MFADE_DEC	((1 << 30) / (2 * 16 * STEP_LEN))	/* per sample */
 
 /* Issue the syscall prepared in rax/args; on error exit with status k. */
@@ -521,17 +525,17 @@ sc_voxel:
 	shr	$16, %eax
 	mov	%eax, mlim(%rip)
 	movl	$3, mtype(%rip)
-1:	cmpl	$T_DOTS, t(%rip)
-	jae	sc_dots
+1:	cmpl	$T_FLEET, t(%rip)
+	jae	sc_fleet
 	call	voxel
 	jmp	9f
 
-sc_dots:
-	cmpl	$(T_DOTS + BAR_MS), t(%rip)
+sc_fleet:
+	cmpl	$(T_FLEET + BAR_MS), t(%rip)
 	jae	1f
-	/* Voxel => dots: the landscape fades to black (level 32 => 0), the
-	 * dots appear over it. */
-	mov	$T_DOTS, %eax
+	/* Voxel => fleet: the landscape fades to black (level 32 => 0), the
+	 * ships and stars appear over it, as if taking off into space. */
+	mov	$T_FLEET, %eax
 	call	xprog
 	shr	$3, %r12d
 	mov	$32, %eax
@@ -540,6 +544,34 @@ sc_dots:
 	call	voxel
 	movl	$63, xlvl(%rip)
 	movl	$1, mskip(%rip)
+1:	cmpl	$T_DOTS, t(%rip)
+	jae	sc_dots
+	call	fleet
+	jmp	9f
+
+sc_dots:
+	cmpl	$(T_DOTS + BAR_MS), t(%rip)
+	jae	1f
+	/* Fleet => dots: a circle opening from the centre of the screen,
+	 * radius (w + h) 5/8 p. */
+	call	fleet
+	mov	$T_DOTS, %eax
+	call	xprog
+	mov	width(%rip), %eax
+	add	height(%rip), %eax
+	imul	$5, %eax
+	shr	$3, %eax
+	imul	%r12d, %eax
+	shr	$8, %eax
+	imul	%eax, %eax
+	mov	%eax, mr2(%rip)
+	mov	width(%rip), %eax
+	shr	$1, %eax
+	mov	%eax, mcx(%rip)
+	mov	height(%rip), %eax
+	shr	$1, %eax
+	mov	%eax, mcy(%rip)
+	movl	$1, mtype(%rip)
 1:	cmpl	$T_FIRE, t(%rip)
 	jae	sc_fire
 	call	dots
@@ -2690,6 +2722,22 @@ dpoint:
 	shr	$1, %eax
 	sub	%eax, %ecx
 	sub	%eax, %edx
+	call	plot
+	inc	%r12d
+	cmp	$NDOTS, %r12d
+	jb	dpoint
+
+	call	fadelvl
+	lea	dpal(%rip), %rsi
+	call	lvlpal
+	jmp	blit8
+
+/*
+ * Square of dsz x dsz pixels at (ecx, edx) in ibuf with colour bl,
+ * clipped, keeping the brighter colour where something is already there.
+ * Clobbers eax, edx, rdi, r9-r11.
+ */
+plot:
 	mov	dsz(%rip), %r9d			/* rows */
 3:	cmp	height(%rip), %edx		/* unsigned: also rejects < 0 */
 	jae	6f
@@ -2709,14 +2757,415 @@ dpoint:
 6:	inc	%edx
 	dec	%r9d
 	jnz	3b
-	inc	%r12d
-	cmp	$NDOTS, %r12d
-	jb	dpoint
+	ret
 
+/*
+ * 3D fleet: NSHIP delta-wing fighters in a V formation, flying through a
+ * field of stars while the camera turns around them. They arrive from
+ * behind during the first 3 s and jump away during the last bar.
+ *
+ * Each ship is 7 points and 10 triangles (kmodel, kface), drawn with flat
+ * shading: one colour per triangle, brighter when it faces the light.
+ * Hidden surfaces: triangles facing away from the eye are skipped (as
+ * for the glenz object), and the others are sorted from far to near and
+ * drawn in that order, so nearer ones cover farther ones: the "painter's
+ * algorithm", simple and good enough for small separate objects.
+ * Colours: kpal, 32 shades for each of 4 materials (hull, red fin, dark
+ * underside, orange engine) plus a grey ramp for the stars.
+ */
+fleet:
+	mov	ibuf(%rip), %rdi		/* black */
+	mov	width(%rip), %eax
+	imul	height(%rip), %eax
+	mov	%eax, %ecx
+	xor	%eax, %eax
+	rep stosb
+
+	mov	t(%rip), %eax			/* time in the scene */
+	sub	$T_FLEET, %eax
+	mov	%eax, kps(%rip)
+
+	/*
+	 * Camera, from a little above: pitch -0.3 - 0.2 sin(s / 3100);
+	 * yaw 2.5 + 0.0003 s + 0.4 sin(s / 4000), s the time in the scene:
+	 * from a front three-quarter view, sweeping around the fleet.
+	 */
+	fildl	kps(%rip)
+	fmuls	f_kpw(%rip)
+	fsin
+	fmuls	f_m0_2(%rip)
+	fsubs	f_0_3(%rip)
+	fsc	km
+	fildl	kps(%rip)
+	fmuls	f_kyw2(%rip)
+	fsin
+	fmuls	f_0_4(%rip)
+	fildl	kps(%rip)
+	fmuls	f_kyw(%rip)
+	faddp
+	fadds	f_2_5(%rip)
+	fsc	km+8
+
+	/*
+	 * Formation position along its flight axis (z): from -45 to 0 over
+	 * the first 3 s (slowing down: -45 (1 - p)^2), then forward by
+	 * 80 q^2 during the last bar (accelerating away).
+	 */
+	mov	kps(%rip), %eax
+	cvtsi2ss %eax, %xmm0
+	mulss	f_inv3000(%rip), %xmm0
+	minss	f_one(%rip), %xmm0
+	movss	f_one(%rip), %xmm1
+	subss	%xmm0, %xmm1
+	mulss	%xmm1, %xmm1
+	mulss	f_m45(%rip), %xmm1
+	mov	kps(%rip), %eax
+	sub	$(5 * BAR_MS), %eax
+	cvtsi2ss %eax, %xmm0
+	mulss	f_inv1875(%rip), %xmm0
+	maxss	f_zero(%rip), %xmm0
+	mulss	%xmm0, %xmm0
+	mulss	f_80(%rip), %xmm0
+	addss	%xmm0, %xmm1
+	movss	%xmm1, koff(%rip)
+
+	cvtsi2ssl height(%rip), %xmm15		/* focal length h */
+	cvtsi2ssl width(%rip), %xmm14
+	mulss	f_half(%rip), %xmm14
+	cvtsi2ssl height(%rip), %xmm13
+	mulss	f_half(%rip), %xmm13
+
+	/*
+	 * Stars: fixed x, y in the formation's frame, z moving back at 30
+	 * units per second (the fleet flies forward), wrapping every 80.
+	 */
+	mov	height(%rip), %eax		/* star size: h / 360, at least 1 */
+	xor	%edx, %edx
+	mov	$360, %ecx
+	div	%ecx
+	test	%eax, %eax
+	jnz	1f
+	inc	%eax
+1:	mov	%eax, dsz(%rip)
+	xor	%r12d, %r12d
+kstarl:
+	mov	%r12, %r13
+	shl	$4, %r13
+	lea	kstar(%rip), %rax
+	add	%rax, %r13
+	imul	$30, kps(%rip), %ecx		/* z = (z0 - 30 t) mod 80 - 40 */
+	mov	8(%r13), %eax
+	add	$400000, %eax
+	sub	%ecx, %eax
+	xor	%edx, %edx
+	mov	$80000, %ecx
+	div	%ecx
+	sub	$40000, %edx
+	cvtsi2ss %edx, %xmm2
+	mulss	f_0_001(%rip), %xmm2
+	movss	(%r13), %xmm0
+	movss	4(%r13), %xmm1
+	lea	km(%rip), %rsi
+	call	rotp
+	addss	f_kd(%rip), %xmm2
+	comiss	f_half(%rip), %xmm2		/* behind the eye */
+	jb	2f
+	movss	%xmm15, %xmm3
+	divss	%xmm2, %xmm3
+	mulss	%xmm3, %xmm0
+	addss	%xmm14, %xmm0
+	mulss	%xmm3, %xmm1
+	movss	%xmm13, %xmm4
+	subss	%xmm1, %xmm4
+	mulss	f_half(%rip), %xmm2		/* brightness 36 - z / 2 */
+	movss	f_36(%rip), %xmm5
+	subss	%xmm2, %xmm5
+	cvttss2si %xmm5, %ebx
+	clampi	%ebx, $31
+	cmp	$2, %ebx
+	jae	3f
+	mov	$2, %ebx
+3:	cvtss2si %xmm0, %ecx
+	cvtss2si %xmm4, %edx
+	call	plot
+2:	inc	%r12d
+	cmp	$NSTAR, %r12d
+	jb	kstarl
+
+	/* Ships: transform the 7 points, then queue the visible triangles. */
+	movl	$0, ktn(%rip)
+	xor	%r12d, %r12d
+kship:
+	mov	%r12, %rax
+	shl	$4, %rax
+	lea	kform(%rip), %rdx
+	add	%rax, %rdx
+	movss	(%rdx), %xmm9			/* formation place */
+	movss	4(%rdx), %xmm10
+	movss	8(%rdx), %xmm11
+	addss	koff(%rip), %xmm11
+	movss	12(%rdx), %xmm12		/* phase */
+	movss	%xmm12, tmpf(%rip)		/* bob: 0.4 sin(t / 500 + phase) */
+	fildl	t(%rip)
+	fmuls	f_kbw(%rip)
+	fadds	tmpf(%rip)
+	fsin
+	fmuls	f_0_4(%rip)
+	fstps	tmpf(%rip)
+	addss	tmpf(%rip), %xmm10
+	movss	%xmm12, tmpf(%rip)		/* bank: 0.35 sin(t / 667 + phase) */
+	fildl	t(%rip)
+	fmuls	f_krw(%rip)
+	fadds	tmpf(%rip)
+	fsin
+	fmuls	f_0_35(%rip)
+	fsc	kroll
+
+	xor	%r13d, %r13d
+kvert:
+	mov	%r13, %rax
+	shl	$4, %rax
+	lea	kmodel(%rip), %rdx
+	movss	(%rdx,%rax), %xmm6		/* x, y, z of the model */
+	movss	4(%rdx,%rax), %xmm7
+	movss	8(%rdx,%rax), %xmm2
+	movss	%xmm6, %xmm0			/* bank (roll around z): */
+	mulss	kroll(%rip), %xmm0		/* x' = x cos - y sin */
+	movss	%xmm7, %xmm1
+	mulss	kroll+4(%rip), %xmm1
+	subss	%xmm1, %xmm0
+	mulss	kroll+4(%rip), %xmm6		/* y' = x sin + y cos */
+	mulss	kroll(%rip), %xmm7
+	addss	%xmm6, %xmm7
+	movss	%xmm7, %xmm1
+	addss	%xmm9, %xmm0			/* to its place */
+	addss	%xmm10, %xmm1
+	addss	%xmm11, %xmm2
+	lea	km(%rip), %rsi			/* camera */
+	call	rotp
+	addss	f_kd(%rip), %xmm2
+	mov	%r13, %rax
+	shl	$4, %rax
+	lea	kv(%rip), %rdx
+	movss	%xmm0, (%rdx,%rax)
+	movss	%xmm1, 4(%rdx,%rax)
+	movss	%xmm2, 8(%rdx,%rax)
+	movl	$0, 12(%rdx,%rax)
+	movss	%xmm2, %xmm3			/* project (z checked later) */
+	maxss	f_half(%rip), %xmm3
+	movss	%xmm15, %xmm4
+	divss	%xmm3, %xmm4
+	mulss	%xmm4, %xmm0
+	addss	%xmm14, %xmm0
+	mulss	%xmm4, %xmm1
+	movss	%xmm13, %xmm5
+	subss	%xmm1, %xmm5
+	lea	kp(%rip), %rdx
+	movss	%xmm0, (%rdx,%rax)
+	movss	%xmm5, 4(%rdx,%rax)
+	inc	%r13d
+	cmp	$7, %r13d
+	jb	kvert
+
+	xor	%r13d, %r13d
+kface1:
+	lea	kface(%rip), %rdx
+	movzbl	(%rdx,%r13,4), %r8d
+	movzbl	1(%rdx,%r13,4), %r9d
+	movzbl	2(%rdx,%r13,4), %r10d
+	movzbl	3(%rdx,%r13,4), %r11d		/* material */
+	shl	$4, %r8
+	shl	$4, %r9
+	shl	$4, %r10
+	lea	kv(%rip), %rdx
+	movups	(%rdx,%r8), %xmm0		/* A */
+	movups	(%rdx,%r9), %xmm1
+	movups	(%rdx,%r10), %xmm2
+	movss	f_half(%rip), %xmm3		/* any point behind the eye: */
+	comiss	8(%rdx,%r8), %xmm3		/* skip the triangle */
+	jae	knext
+	comiss	8(%rdx,%r9), %xmm3
+	jae	knext
+	comiss	8(%rdx,%r10), %xmm3
+	jae	knext
+	movss	8(%rdx,%r8), %xmm8		/* depth: sum of the 3 z */
+	addss	8(%rdx,%r9), %xmm8
+	addss	8(%rdx,%r10), %xmm8
+	subps	%xmm0, %xmm1			/* n = (B - A) x (C - A) */
+	subps	%xmm0, %xmm2
+	movaps	%xmm1, %xmm3
+	shufps	$0xc9, %xmm3, %xmm3
+	movaps	%xmm2, %xmm4
+	shufps	$0xd2, %xmm4, %xmm4
+	mulps	%xmm4, %xmm3
+	movaps	%xmm1, %xmm5
+	shufps	$0xd2, %xmm5, %xmm5
+	movaps	%xmm2, %xmm6
+	shufps	$0xc9, %xmm6, %xmm6
+	mulps	%xmm6, %xmm5
+	subps	%xmm5, %xmm3
+	movaps	%xmm3, %xmm4
+	dpps	$0x71, %xmm0, %xmm4		/* facing away: n . A >= 0 */
+	xorps	%xmm5, %xmm5
+	comiss	%xmm5, %xmm4
+	jae	knext
+	movaps	%xmm3, %xmm6			/* light 3 + 28 max(0, n.L / |n|) */
+	dpps	$0x71, %xmm3, %xmm6
+	sqrtss	%xmm6, %xmm6
+	movaps	%xmm3, %xmm7
+	dpps	$0x71, v_gl(%rip), %xmm7
+	divss	%xmm6, %xmm7
+	maxss	%xmm5, %xmm7
+	mulss	f_28(%rip), %xmm7
+	cvttss2si %xmm7, %eax
+	add	$3, %eax
+	shl	$5, %r11d			/* colour = material * 32 + light */
+	or	%r11d, %eax
+	mov	ktn(%rip), %ecx			/* queue: depth, 3 points, colour */
+	shl	$5, %rcx
+	lea	ktri(%rip), %rdi
+	add	%rcx, %rdi
+	movss	%xmm8, (%rdi)
+	lea	kp(%rip), %rdx
+	mov	(%rdx,%r8), %rcx
+	mov	%rcx, 4(%rdi)
+	mov	(%rdx,%r9), %rcx
+	mov	%rcx, 12(%rdi)
+	mov	(%rdx,%r10), %rcx
+	mov	%rcx, 20(%rdi)
+	mov	%eax, 28(%rdi)
+	incl	ktn(%rip)
+knext:
+	inc	%r13d
+	cmp	$10, %r13d
+	jb	kface1
+	inc	%r12d
+	cmp	$NSHIP, %r12d
+	jb	kship
+
+	/* Sort far to near (insertion sort, the list is short). */
+	lea	ktri(%rip), %rsi
+	mov	$1, %ecx
+1:	cmp	ktn(%rip), %ecx
+	jae	4f
+	mov	%rcx, %rax
+	shl	$5, %rax
+	movups	(%rsi,%rax), %xmm0		/* key */
+	movups	16(%rsi,%rax), %xmm1
+	mov	%ecx, %edx			/* j + 1 */
+2:	test	%edx, %edx
+	jz	3f
+	mov	%rdx, %rax
+	shl	$5, %rax
+	movss	-32(%rsi,%rax), %xmm2		/* depth of j */
+	comiss	%xmm0, %xmm2			/* farther than the key: stop */
+	jae	3f
+	movups	-32(%rsi,%rax), %xmm2		/* move j up one place */
+	movups	-16(%rsi,%rax), %xmm3
+	movups	%xmm2, (%rsi,%rax)
+	movups	%xmm3, 16(%rsi,%rax)
+	dec	%edx
+	jmp	2b
+3:	mov	%rdx, %rax
+	shl	$5, %rax
+	movups	%xmm0, (%rsi,%rax)
+	movups	%xmm1, 16(%rsi,%rax)
+	inc	%ecx
+	jmp	1b
+4:
+	xor	%r14d, %r14d			/* draw them, stored */
+	xor	%r12d, %r12d
+5:	cmp	ktn(%rip), %r12d
+	jae	6f
+	mov	%r12, %rax
+	shl	$5, %rax
+	lea	ktri(%rip), %rdx
+	add	%rax, %rdx
+	movss	4(%rdx), %xmm0
+	movss	8(%rdx), %xmm1
+	movss	12(%rdx), %xmm2
+	movss	16(%rdx), %xmm3
+	movss	20(%rdx), %xmm4
+	movss	24(%rdx), %xmm5
+	mov	28(%rdx), %r15d
+	call	tri
+	inc	%r12d
+	jmp	5b
+6:
 	call	fadelvl
-	lea	dpal(%rip), %rsi
+	lea	kpal(%rip), %rsi
 	call	lvlpal
 	jmp	blit8
+
+/* Fleet startup: random stars and the palette kpal. */
+mkfleet:
+	lea	kstar(%rip), %rdi
+	mov	$12345, %r8d
+	xor	%ecx, %ecx
+1:	imul	$1103515245, %r8d, %r8d		/* x, y: -30 .. 30 */
+	add	$12345, %r8d
+	mov	%r8d, %eax
+	shr	$8, %eax
+	cvtsi2ss %eax, %xmm0
+	mulss	f_star(%rip), %xmm0
+	subss	f_30(%rip), %xmm0
+	movss	%xmm0, (%rdi)
+	imul	$1103515245, %r8d, %r8d
+	add	$12345, %r8d
+	mov	%r8d, %eax
+	shr	$8, %eax
+	cvtsi2ss %eax, %xmm0
+	mulss	f_star(%rip), %xmm0
+	subss	f_30(%rip), %xmm0
+	movss	%xmm0, 4(%rdi)
+	imul	$1103515245, %r8d, %r8d		/* z0: 0 .. 79999 thousandths */
+	add	$12345, %r8d
+	mov	%r8d, %eax
+	shr	$8, %eax
+	xor	%edx, %edx
+	mov	$80000, %r9d
+	div	%r9d
+	mov	%edx, 8(%rdi)
+	add	$16, %rdi
+	inc	%ecx
+	cmp	$NSTAR, %ecx
+	jb	1b
+
+	lea	kpal(%rip), %rdi		/* 0-31: grey ramp for the stars */
+	xor	%ecx, %ecx
+2:	mov	%ecx, %eax
+	shl	$3, %eax
+	imul	$0x010101, %eax, %eax
+	mov	%eax, (%rdi,%rcx,4)
+	inc	%ecx
+	cmp	$32, %ecx
+	jb	2b
+3:	mov	%ecx, %eax			/* 32-159: material m = i / 32, */
+	shr	$5, %eax			/* light l = i % 32: */
+	lea	v_kmat(%rip), %rdx		/* colour * (l + 4) / 35 */
+	mov	-4(%rdx,%rax,4), %r8d
+	mov	%ecx, %r9d
+	and	$31, %r9d
+	add	$4, %r9d
+	xor	%ebx, %ebx
+	push	%rcx
+	mov	$16, %ecx
+4:	mov	%r8d, %eax
+	shr	%cl, %eax
+	movzbl	%al, %eax
+	imul	%r9d, %eax
+	imul	$1872, %eax			/* / 35 ~ * 1872 / 65536 */
+	shr	$16, %eax
+	shl	%cl, %eax
+	or	%eax, %ebx
+	sub	$8, %ecx
+	jns	4b
+	pop	%rcx
+	mov	%ebx, (%rdi,%rcx,4)
+	inc	%ecx
+	cmp	$160, %ecx
+	jb	3b
+	ret
 
 /*
  * Build the 3 dot shapes (x, y, z, 0 per point):
@@ -3220,6 +3669,7 @@ mkscenes:
 	mov	%rax, fbufp(%rip)
 	call	mkvoxel
 	call	mkdots
+	call	mkfleet
 
 	/* gpal 0-127: front colour * light, mixed 5/8 front + 3/8 back */
 	lea	gpal(%rip), %rdi
@@ -3551,8 +4001,9 @@ song:
 	.fill	4, 1, M_DRIVE			/* 18-21: rotozoomer */
 	.fill	4, 1, M_BASS | M_LEAD | M_CHB	/* 22-25: glenz, breakdown */
 	.fill	6, 1, M_DRIVE | M_CHB		/* 26-31: voxel */
-	.fill	6, 1, M_ALL			/* 32-37: dots */
-	.fill	4, 1, M_KICK | M_BASS | M_LEAD	/* 38-41: fire, fading out */
+	.fill	6, 1, M_DRIVE			/* 32-37: fleet */
+	.fill	6, 1, M_ALL			/* 38-43: dots */
+	.fill	4, 1, M_KICK | M_BASS | M_LEAD	/* 44-47: fire, fading out */
 
 	.p2align 4
 v_body:	.float	0, 0, 0, 1			/* body: centre 0, radius 1 */
@@ -3628,6 +4079,23 @@ f_1_2:	.float	1.2
 f_2pi64: .float	0.09817477
 f_2pi32: .float	0.19634954
 f_inv38: .float	0.0263158
+f_kpw:	.float	0.00032				/* fleet camera */
+f_kyw:	.float	0.0003
+f_kyw2:	.float	0.00025
+f_0_25:	.float	0.25
+f_inv3000: .float 0.000333333
+f_m45:	.float	-45
+f_m0_2:	.float	-0.2
+f_2_5:	.float	2.5
+f_80:	.float	80
+f_0_001: .float	0.001
+f_kd:	.float	18				/* camera distance */
+f_36:	.float	36
+f_kbw:	.float	0.002
+f_krw:	.float	0.0015
+f_28:	.float	28
+f_star:	.float	3.5762787e-06			/* 60 / 2^24 */
+f_30:	.float	30
 f_0_07:	.float	0.07
 	.p2align 4
 v_gl:	.float	-0.4, 0.5, -0.77, 0		/* glenz light direction */
@@ -3635,6 +4103,19 @@ v_check: .long	0x182850, 0x3050a0		/* rotozoomer tile squares */
 v_gback: .long	0, 0x401060, 0x102050, 0	/* glenz back faces */
 v_gfront: .long	0xffffff, 0xff2030		/* glenz front faces */
 v_terr:	.long	0x1e3c8c, 0x2a7a2a, 0x7a6650, 0xe6e6f0	/* water .. snow */
+v_kmat:	.long	0xc8cdd7, 0xd21e28, 0x3c465f, 0xa0582a	/* hull, fin, under, engine */
+/* Fleet ship: nose, wing tips, top, bottom, tail, fin top (x, y, z, 0). */
+kmodel:	.float	0, 0, 2, 0,  -1.4, -0.1, -1, 0,  1.4, -0.1, -1, 0
+	.float	0, 0.45, -0.6, 0,  0, -0.3, -0.6, 0,  0, 0.05, -1.1, 0
+	.float	0, 0.9, -1.25, 0
+/* Triangles: 3 points counterclockwise seen from outside, material 1-4. */
+kface:	.byte	0, 3, 1, 1,  0, 2, 3, 1,  0, 1, 4, 3,  0, 4, 2, 3
+	.byte	3, 5, 1, 4,  3, 2, 5, 4,  4, 1, 5, 4,  4, 5, 2, 4
+	.byte	3, 6, 5, 2,  3, 5, 6, 2		/* the fin, both sides */
+/* V formation, centred: place (x, y, z) and a phase for bob and bank. */
+kform:	.float	0, -0.6, 4.5, 0,  -3, -0.2, 1.5, 0.9,  3, -0.2, 1.5, 1.8
+	.float	-6, 0.2, -1.5, 2.7,  6, 0.2, -1.5, 3.6,  -9, 0.6, -4.5, 4.5
+	.float	9, 0.6, -4.5, 5.4
 /* Glenz object: cube corners (bit 0: x, 1: y, 2: z), then face apexes. */
 gvtx:	.float	-1, -1, -1, 0,  1, -1, -1, 0, -1,  1, -1, 0,  1,  1, -1, 0
 	.float	-1, -1,  1, 0,  1, -1,  1, 0, -1,  1,  1, 0,  1,  1,  1, 0
@@ -3657,7 +4138,7 @@ text:	.ascii	"GREETINGS FROM FREEBSD!    100% X86-64 ASSEMBLY, NO LIBC, "
 	.ascii	"AND BEASTIE...    THE POWER TO SERVE!"
 	.set	textlen, . - text
 text2:	.ascii	"STILL HERE? THIS PART IS A ROTOZOOMER, GLENZ VECTORS, A VOXEL "
-	.ascii	"LANDSCAPE, A DOT MORPH AND A FIRE...    EVERY PIXEL IS "
+	.ascii	"LANDSCAPE, A 3D FLEET, A DOT MORPH AND A FIRE...    EVERY PIXEL IS "
 	.ascii	"COMPUTED BY THE CPU INTO DRM DUMB BUFFERS AND FLIPPED ON "
 	.ascii	"VSYNC, WHILE A FORKED CHILD SYNTHESIZES THE MUSIC FOR "
 	.ascii	"/DEV/DSP...    READ THE SOURCE, CHANGE A NUMBER, BREAK IT, "
@@ -3793,6 +4274,17 @@ ftarget: .space	4
 fseed:	.space	4
 finit:	.space	4
 fbw:	.space	4
+ktn:	.space	4
+kps:	.space	4
+koff:	.space	4
+	.p2align 4
+km:	.space	16
+kroll:	.space	8
+kstar:	.space	16 * NSTAR
+kv:	.space	16 * 7
+kp:	.space	16 * 7
+ktri:	.space	32 * NSHIP * 10
+kpal:	.space	4 * 256
 fbh:	.space	4
 fth:	.space	4
 mtype:	.space	4

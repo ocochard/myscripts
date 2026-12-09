@@ -11,12 +11,13 @@ written in assembly without any library, not even the C library:
 | Program  | Size    | What it does                                                 |
 |----------|---------|--------------------------------------------------------------|
 | `tone`   | ~1 KB   | Plays a short melody on the sound card                       |
-| `demo`   | ~20 KB  | 9 effects (plasma, 3D orb, scroller, tunnel, rotozoomer, glenz, voxel, dots, fire), techno music, 60 fps |
+| `demo`   | ~22 KB  | 10 effects (plasma, 3D orb, scroller, tunnel, rotozoomer, glenz, voxel, 3D fleet, dots, fire), techno music, 60 fps |
 
 The goal is to understand what really happens between a program and the
 operating system, with nothing hidden.
 
-Watch it on YouTube (1080p, 60 fps, recorded with `make demo.mp4`):
+Watch it on YouTube (1080p, 60 fps, recorded with `make demo.mp4`, before
+the 3D fleet was added):
 
 [![The demo on YouTube](https://img.youtube.com/vi/Jrxtq4Ak2sw/hqdefault.jpg)](https://youtu.be/Jrxtq4Ak2sw)
 
@@ -31,7 +32,7 @@ make            # builds tone and demo
 session (X11 or Wayland). Switch to a text console first:
 
 1. Press Ctrl+Alt+F1 and log in.
-2. `cd` to this directory and run `./demo`. It lasts 79 seconds.
+2. `cd` to this directory and run `./demo`. It lasts 90 seconds.
 3. Press Ctrl+Alt+F9 (or whichever VT your X server uses) to get back.
 
 Building `demo` needs the `graphics/libdrm` package, but only for its
@@ -208,7 +209,7 @@ flowchart TD
     E --> F[draw first frame, show it]
     F --> G{fork}
     G -->|child| M[music loop: synthesize + write to /dev/dsp]
-    G -->|parent| H{78.75 s elapsed?}
+    G -->|parent| H{90 s elapsed?}
     H -->|no| I["draw the scene for time t in the hidden buffer"]
     I --> J[ask for a page flip at next vblank]
     J --> K[wait for the flip-done event]
@@ -513,10 +514,11 @@ with the scenes too (see the song structure in the synthesizer section):
 | 33.75 - 41.25 | 18-21 | rotozoomer                                             |
 | 41.25 - 48.75 | 22-25 | glenz vectors                                          |
 | 48.75 - 60    | 26-31 | voxel landscape                                        |
-| 60 - 71.25    | 32-37 | dot morph                                              |
-| 71.25 - 78.75 | 38-41 | fire, then the screen switches off like an old CRT     |
+| 60 - 71.25    | 32-37 | 3D fleet                                               |
+| 71.25 - 82.5  | 38-43 | dot morph                                              |
+| 82.5 - 90     | 44-47 | fire, then the screen switches off like an old CRT     |
 | 0 - about 25  |       | sine scroller with the greetings, high, on top          |
-| 33.75 - about 66 | 18-35 | second scroller about the effects, low, on top     |
+| 33.75 - about 67 | 18-35 | second scroller about the effects, low, on top     |
 
 ```mermaid
 gantt
@@ -528,15 +530,17 @@ gantt
     rotozoomer        :18, 22
     glenz             :22, 26
     voxel             :26, 32
-    dots              :32, 38
-    fire              :38, 42
+    fleet             :32, 38
+    dots              :38, 44
+    fire              :44, 48
     section Music
     full              :0, 18
     + fast hi-hats    :18, 22
     breakdown, Dm Bb F C :22, 26
     full, Dm Bb F C   :26, 32
-    full              :32, 38
-    no hi-hat, fade out :38, 42
+    + fast hi-hats    :32, 38
+    full              :38, 44
+    no hi-hat, fade out :44, 48
 ```
 
 (The scale is in bars.) Each scene arrives through a transition, see
@@ -686,7 +690,8 @@ through a shape that grows with the progress `p` of the transition (0 to
 | tunnel => rotozoomer| at the far end of the tunnel: a circle around its centre, radius growing as p², while the tiles come from far away (zoom × (1 + 4 (1 - p)²)) |
 | rotozoomer => glenz | venetian blinds: in each of 12 bands, the first p × band rows        |
 | glenz => voxel      | the landscape wipes up from the bottom, fast at first                |
-| voxel => dots       | the landscape fades to black, the dots appear over it                |
+| voxel => fleet      | the landscape fades to black, the ships and stars appear over it, as if taking off into space |
+| fleet => dots       | a circle opening from the centre of the screen                       |
 | dots => fire        | the dots fade out, the flames rise over them                         |
 | fire => the end     | the screen switches off like an old CRT television, see the fire section |
 
@@ -812,6 +817,58 @@ The camera flies along x and weaves left and right; its heading follows
 its path, using the angle of its velocity (`fpatan`, the x87 arc
 tangent).
 
+### 3D fleet
+
+Seven delta-wing fighters fly in a V formation through a field of
+stars, while the camera turns around them: first from the front, then
+from the side and behind. They arrive from behind the camera at the
+start, and jump away in the last bar.
+
+**The ship** is 7 points and 10 triangles: the nose, two wing tips, a
+top and a bottom point, the tail, and a fin. Each triangle has a
+*material*: white hull on top, dark underside, red fin, dim orange
+engine at the back.
+
+```
+        fin
+         |
+  wing --+-- wing        seen from above, nose pointing down:
+     \   |   /           a flat arrow with a small cockpit ridge
+      \  |  /
+       \ | /
+        nose
+```
+
+**Placing it.** Each point is turned by the ship's bank angle (a
+rotation around its own nose axis, which swings gently), moved to its
+place in the formation (with a little bobbing up and down), then turned
+by the camera (`rotp`) and projected like the glenz object.
+
+**Hidden surfaces with the painter's algorithm.** The glenz object was
+see-through, so drawing order did not matter. Solid ships must hide what
+is behind them. Two simple rules do it here:
+
+1. *back-face culling*: a triangle whose normal points away from the
+   eye is on the far side of its ship, so it is skipped (about half of
+   them),
+2. the remaining triangles are *sorted by depth* (the sum of the z of
+   their 3 points) and drawn from far to near, so nearer ones paint over
+   farther ones, like a painter adding the foreground last.
+
+The second rule can fail for triangles that cross each other, which is
+why real 3D engines use a depth buffer (as the orb does), but for small
+separate ships it is good enough, and cheap: 70 triangles to sort.
+
+**Flat shading.** Each triangle gets one colour: its material, at a
+brightness from the angle between its normal and the light. The palette
+`kpal` holds 32 brightness levels for each material, so the colour
+number is `material × 32 + brightness`.
+
+**Stars** are 400 points with fixed x and y in the formation's frame,
+and a z that moves back at 30 units per second and wraps around every 80
+units: the fleet seems to fly forward. They are turned by the same
+camera, so they move correctly with it.
+
 ### Dot morph
 
 2048 points take three shapes, all built at startup:
@@ -920,7 +977,8 @@ instruments play (`M_KICK`, `M_BASS`, `M_HAT`, `M_HAT16` for a hi-hat on
 every step, `M_LEAD`) and which chords (`M_CHB`). That is how the music
 follows the scenes: faster hi-hats for the rotozoomer, a breakdown with
 no drums and new chords for the glenz vectors, everything back for the
-voxel flight, and no hi-hat for the fire.
+voxel flight, fast hi-hats again for the fleet, and no hi-hat for the
+fire.
 
 **Fade out.** During the last 2 bars, each sample is multiplied by a
 gain `g` that goes down from 1 to 0, squared: `g²` (in `mmix`). Our ears
@@ -1016,7 +1074,7 @@ Two test versions of `demo` let you check its output without a
 screen or sound card. They are built from the same source with a
 preprocessor flag that adds a few lines at the start of the program:
 
-- `make demo-audio.raw` (`-DDUMP_AUDIO`) writes the 78.75 s of music to
+- `make demo-audio.raw` (`-DDUMP_AUDIO`) writes the 90 s of music to
   a file, see the synthesizer section.
 - `make demo-frames.raw` (`-DDUMP_FRAMES`) draws 8 frames at
   1280x720, 117 ms apart, into memory instead of the screen and writes
@@ -1039,20 +1097,20 @@ example to share it or watch it on a machine without FreeBSD (this is
 how the [YouTube video](https://youtu.be/Jrxtq4Ak2sw) was made):
 1920x1080 at 60 frames per second, H.264 video and AAC audio (it needs
 the `multimedia/ffmpeg` package). It takes about a minute on a Ryzen 7
-7735HS and gives a file of about 160 MB.
+7735HS and gives a file of about 180 MB.
 
 It combines the two test builds above:
 
 ```mermaid
 flowchart LR
     A["demo-audio<br/>(-DDUMP_AUDIO)"] --> AR[demo-audio.raw]
-    V["demo-video<br/>(-DDUMP_FRAMES, 1920x1080,<br/>DUMP_FPS=60, all 4725 frames)"] --> F["demo-video.fifo<br/>(named pipe)"]
+    V["demo-video<br/>(-DDUMP_FRAMES, 1920x1080,<br/>DUMP_FPS=60, all 5400 frames)"] --> F["demo-video.fifo<br/>(named pipe)"]
     F --> FF[ffmpeg]
     AR --> FF
     FF --> M[demo.mp4]
 ```
 
-The raw frames would take 39 GB (1920 × 1080 × 4 bytes × 4725 frames),
+The raw frames would take 45 GB (1920 × 1080 × 4 bytes × 5400 frames),
 so they go through a *named pipe* (`mkfifo`): a special file that is
 not stored anywhere, what one program writes into it is read directly
 by the other. `DUMP_FPS` places frame `i` at `i × 1000 / 60` ms, rounded
