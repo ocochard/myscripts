@@ -12,8 +12,9 @@
  * Timeline, in bars of music (1.875 s): plasma + bouncing orb (0-11),
  * a tunnel opening from the centre (12) then full screen (13-17),
  * rotozoomer (18-21), glenz vectors (22-25), voxel landscape (26-31),
- * dot morph (32-37), fire (38-41), fading to black at the end. A sine
- * scroller with the greetings runs on top during the first scenes.
+ * dot morph (32-37), fire (38-41), ending like an old CRT switched off.
+ * Two sine scrollers run on top: greetings first, then a text about the
+ * effects.
  *
  * After DURATION_MS the parent kills the child, restores the previous
  * CRTC state and exits.
@@ -42,7 +43,7 @@
 #define T_DOTS		(32 * BAR_MS)
 #define T_FIRE		(38 * BAR_MS)
 #define DURATION_MS	(42 * BAR_MS)	/* 78.75 s */
-#define FADE_MS		1000		/* fade to black at the end */
+#define T_OFF		(DURATION_MS - 1750)	/* CRT switch-off */
 #define NDOTS		2048		/* dot morph points */
 #define MAXNZ		512		/* voxel ray steps limit */
 #define V_FOG		0xa08cbe	/* voxel fog and horizon colour */
@@ -1547,22 +1548,11 @@ twhite:
  * inside the reveal mask (mspan) during a transition.
  */
 
-/* r12d = brightness level at time t: 32 is normal, at most xlvl (set by
- * scene to fade out the old scene of a transition), and going down to 0
- * (black) during the last FADE_MS of the demo. */
+/* r12d = brightness level: 32 is normal, at most xlvl (set by scene to
+ * fade out the old scene of a transition). */
 fadelvl:
 	mov	$32, %r12d
-	mov	t(%rip), %eax
-	sub	$(DURATION_MS - FADE_MS), %eax
-	jle	1f
-	imul	$33, %eax
-	xor	%edx, %edx
-	mov	$FADE_MS, %ecx
-	div	%ecx
-	sub	%eax, %r12d
-	jns	1f
-	xor	%r12d, %r12d
-1:	cmp	xlvl(%rip), %r12d
+	cmp	xlvl(%rip), %r12d
 	jle	2f
 	mov	xlvl(%rip), %r12d
 2:	ret
@@ -2913,44 +2903,167 @@ fire:
 	incl	fsteps(%rip)
 	jmp	3b
 4:
+	/*
+	 * Picture rectangle and palette: normally the whole screen and fpal.
+	 * At the end, like an old CRT television switched off:
+	 *   T_OFF + 0 .. 500 ms: the picture is squeezed into a horizontal
+	 *     line, height h (1 - p)^2, while it turns white (level 32 => 63)
+	 *   500 .. 900 ms: the white line shrinks to a dot, width w (1 - p)^2
+	 *   900 ms .. the end: the dot fades from white to black
+	 */
+	mov	width(%rip), %eax
+	mov	%eax, fbw(%rip)
+	mov	height(%rip), %eax
+	mov	%eax, fbh(%rip)
+	xor	%edx, %edx			/* line thickness: h / 216, */
+	mov	$216, %ecx			/* at least 2 */
+	div	%ecx
+	cmp	$2, %eax
+	jae	1f
+	mov	$2, %eax
+1:	mov	%eax, fth(%rip)
+	mov	t(%rip), %eax
+	sub	$T_OFF, %eax
+	jl	fnormal
+	cmp	$500, %eax
+	jae	fline
+	mov	%eax, %r12d			/* level 32 + 31 p */
+	imul	$31, %r12d, %eax
+	xor	%edx, %edx
+	mov	$500, %ecx
+	div	%ecx
+	mov	$500, %ecx			/* height h (500 - ms)^2 / 500^2 */
+	sub	%r12d, %ecx
+	lea	32(%rax), %r12d
+	imul	%rcx, %rcx
+	mov	height(%rip), %eax
+	imul	%rcx, %rax
+	xor	%edx, %edx
+	mov	$250000, %ecx
+	div	%rcx
+	cmp	fth(%rip), %eax
+	jae	2f
+	mov	fth(%rip), %eax
+2:	mov	%eax, fbh(%rip)
+	lea	fpal(%rip), %rsi
+	call	lvlpal
+	jmp	fdraw
+fline:
+	cmp	$900, %eax
+	jae	fdot
+	mov	$900, %ecx			/* width w (900 - ms)^2 / 400^2 */
+	sub	%eax, %ecx
+	imul	%rcx, %rcx
+	mov	width(%rip), %eax
+	imul	%rcx, %rax
+	xor	%edx, %edx
+	mov	$160000, %ecx
+	div	%rcx
+	cmp	fth(%rip), %eax
+	jae	3f
+	mov	fth(%rip), %eax
+3:	mov	%eax, fbw(%rip)
+	mov	fth(%rip), %eax
+	mov	%eax, fbh(%rip)
+	mov	$255, %eax			/* all white */
+	jmp	fgrey
+fdot:
+	mov	fth(%rip), %ecx			/* a dot of 3 x 3 line widths */
+	lea	(%rcx,%rcx,2), %ecx
+	mov	%ecx, fbw(%rip)
+	mov	%ecx, fbh(%rip)
+	mov	$(DURATION_MS - T_OFF), %ecx	/* grey 255 => 0 */
+	sub	%eax, %ecx
+	jns	4f
+	xor	%ecx, %ecx
+4:	imul	$255, %ecx, %eax
+	xor	%edx, %edx
+	mov	$(DURATION_MS - T_OFF - 900), %ecx
+	div	%ecx
+	cmp	$255, %eax
+	jbe	fgrey
+	mov	$255, %eax
+fgrey:
+	imul	$0x010101, %eax, %eax		/* every colour = that grey */
+	lea	curpal(%rip), %rdi
+	mov	$256, %ecx
+	rep stosl
+	jmp	fdraw
+fnormal:
 	call	fadelvl
 	lea	fpal(%rip), %rsi
 	call	lvlpal
 
-	/* Draw: each cell becomes a k x k block. */
+	/*
+	 * Draw: the fire grid (fw x (fh - 2) cells) scaled to the
+	 * rectangle fbw x fbh centred on the screen, black around it. The
+	 * cell under a pixel is found with 16.16 fixed-point steps, du and
+	 * dv cells per pixel (1 / k when the rectangle is the screen).
+	 */
+fdraw:
+	mov	width(%rip), %r10d		/* r10d .. r11d: columns */
+	sub	fbw(%rip), %r10d
+	shr	$1, %r10d
+	mov	%r10d, %r11d
+	add	fbw(%rip), %r11d
+	mov	height(%rip), %r15d		/* r15d: first row */
+	sub	fbh(%rip), %r15d
+	shr	$1, %r15d
+	mov	fw(%rip), %eax			/* r13d = du */
+	shl	$16, %eax
+	xor	%edx, %edx
+	divl	fbw(%rip)
+	mov	%eax, %r13d
+	mov	fh(%rip), %eax			/* r14d = dv */
+	sub	$2, %eax
+	shl	$16, %eax
+	xor	%edx, %edx
+	divl	fbh(%rip)
+	mov	%eax, %r14d
 	lea	curpal(%rip), %r8
 	mov	dst(%rip), %rdi
-	mov	fbufp(%rip), %rsi
 	mov	width(%rip), %ebx
 	xor	%r12d, %r12d			/* screen row */
-	mov	fk(%rip), %r13d			/* rows left in this cell row */
-5:	xor	%ecx, %ecx
-	mov	%rsi, %r9
-	mov	fk(%rip), %r10d
-6:	movzbl	(%r9), %eax
+frow:
+	xor	%ecx, %ecx
+	mov	%r12d, %eax
+	sub	%r15d, %eax
+	cmp	fbh(%rip), %eax			/* unsigned: also above it */
+	jae	3f
+	imul	%r14d, %eax			/* fire row */
+	shr	$16, %eax
+	imul	fw(%rip), %eax
+	mov	fbufp(%rip), %rsi
+	add	%rax, %rsi
+	jmp	2f
+1:	movl	$0, (%rdi,%rcx,4)		/* black left of the picture */
+	inc	%ecx
+2:	cmp	%r10d, %ecx
+	jb	1b
+	xor	%r9d, %r9d			/* u */
+5:	cmp	%r11d, %ecx
+	jae	3f
+	mov	%r9d, %eax
+	shr	$16, %eax
+	movzbl	(%rsi,%rax), %eax
 	test	%eax, %eax			/* no heat: let the old scene */
-	jnz	11f				/* show during the transition */
+	jnz	6f				/* show during the transition */
 	cmpl	$0, mskip(%rip)
-	jne	12f
-11:	mov	(%r8,%rax,4), %eax
+	jne	7f
+6:	mov	(%r8,%rax,4), %eax
 	mov	%eax, (%rdi,%rcx,4)
-12:	dec	%r10d
-	jnz	7f
-	inc	%r9
-	mov	fk(%rip), %r10d
-7:	inc	%ecx
-	cmp	%ebx, %ecx
-	jb	6b
+7:	add	%r13d, %r9d
+	inc	%ecx
+	jmp	5b
+4:	movl	$0, (%rdi,%rcx,4)		/* black right of it */
+	inc	%ecx
+3:	cmp	%ebx, %ecx
+	jb	4b
 	mov	dumb+drm_mode_create_dumb_pitch(%rip), %eax
 	add	%rax, %rdi
-	dec	%r13d
-	jnz	8f
-	mov	fw(%rip), %eax
-	add	%rax, %rsi
-	mov	fk(%rip), %r13d
-8:	inc	%r12d
+	inc	%r12d
 	cmp	height(%rip), %r12d
-	jb	5b
+	jb	frow
 	ret
 
 /* One fire step, see fire. */
@@ -3641,6 +3754,9 @@ fsteps:	.space	4
 ftarget: .space	4
 fseed:	.space	4
 finit:	.space	4
+fbw:	.space	4
+fbh:	.space	4
+fth:	.space	4
 mtype:	.space	4
 mskip:	.space	4
 xlvl:	.space	4

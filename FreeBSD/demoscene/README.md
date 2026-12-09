@@ -510,7 +510,7 @@ with the scenes too (see the song structure in the synthesizer section):
 | 41.25 - 48.75 | 22-25 | glenz vectors                                          |
 | 48.75 - 60    | 26-31 | voxel landscape                                        |
 | 60 - 71.25    | 32-37 | dot morph                                              |
-| 71.25 - 78.75 | 38-41 | fire, fade to black in the last second                 |
+| 71.25 - 78.75 | 38-41 | fire, then the screen switches off like an old CRT     |
 | 0 - about 25  |       | sine scroller with the greetings, high, on top          |
 | 33.75 - about 66 | 18-35 | second scroller about the effects, low, on top     |
 
@@ -649,14 +649,13 @@ time; a thin white ring marks the edge. Pixels outside keep the plasma.
 
 ### Palettes and fades
 
-Some transitions fade a scene to black, and the demo ends with a fade.
+Some transitions fade a scene to black.
 Changing the brightness of 2 million pixels each frame would cost time,
 so the later scenes draw *colour numbers* instead of colours: one byte
 per pixel in `ibuf`, an index into a 256-entry palette. Then:
 
 - `fadelvl` gives the brightness level: 32 is normal, lower while a
-  transition fades the scene out (`xlvl`), and down to 0 (black) during
-  the last second of the demo,
+  transition fades the scene out (`xlvl`),
 - `lvlpal` computes the 256 colours of the palette at that level into
   `curpal` (the same `spch` blending as the tunnel shades),
 - `blit8` copies `ibuf` to the screen, replacing each byte by its colour.
@@ -685,6 +684,7 @@ through a shape that grows with the progress `p` of the transition (0 to
 | glenz => voxel      | the landscape wipes up from the bottom, fast at first                |
 | voxel => dots       | the landscape fades to black, the dots appear over it                |
 | dots => fire        | the dots fade out, the flames rise over them                         |
+| fire => the end     | the screen switches off like an old CRT television, see the fire section |
 
 The shapes are described by a *reveal mask*: for each screen row,
 `mspan` returns the columns where the new scene is drawn (a circle gives
@@ -841,6 +841,19 @@ k × k block of pixels (k = 4 at 1080p). At each step:
 The palette `fpal` turns heat into colour: black, red, orange, yellow,
 and white only for full heat, so the letters stay readable inside their
 own flames.
+
+**The end: switching off.** Old CRT televisions did not go black at once:
+the picture collapsed to a bright horizontal line, then to a dot that
+faded away. The fire grid is drawn scaled into a rectangle centred on
+the screen, black around it (16.16 fixed-point steps, like the
+rotozoomer), and in the last 1.75 s the rectangle and the palette follow
+that sequence:
+
+| From the end (s) | Rectangle                                  | Palette                       |
+|------------------|--------------------------------------------|-------------------------------|
+| -1.75 to -1.25   | full width, height h (1 - p)²              | brighter, to white (level 63) |
+| -1.25 to -0.85   | one line high, width w (1 - p)²            | all white                     |
+| -0.85 to 0       | a dot, 3 line widths square                | all one grey, white to black  |
 
 Unlike the other effects, the fire depends on its previous state. To
 still get the same picture for a given `t`, it runs at a fixed 62.5
