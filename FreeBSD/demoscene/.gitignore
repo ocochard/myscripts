@@ -7,3 +7,5 @@ drmdefs.h
 plasma-audio.raw
 plasma-frames
 plasma-frames.raw
+mkfont
+font.h

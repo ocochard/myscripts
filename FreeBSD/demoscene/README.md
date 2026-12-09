@@ -11,7 +11,7 @@ written in assembly without any library, not even the C library:
 | Program  | Size    | What it does                                                 |
 |----------|---------|--------------------------------------------------------------|
 | `tone`   | ~1 KB   | Plays a short melody on the sound card                       |
-| `plasma` | ~5 KB   | Plasma + bouncing 3D FreeBSD orb at 60 fps, techno music    |
+| `plasma` | ~11 KB  | Plasma + bouncing 3D FreeBSD orb, sine scroller, tunnel, techno music, 60 fps |
 
 The goal is to understand what really happens between a program and the
 operating system, with nothing hidden.
@@ -27,11 +27,13 @@ make            # builds tone and plasma
 session (X11 or Wayland). Switch to a text console first:
 
 1. Press Ctrl+Alt+F1 and log in.
-2. `cd` to this directory and run `./plasma`. It lasts 15 seconds.
+2. `cd` to this directory and run `./plasma`. It lasts 34 seconds.
 3. Press Ctrl+Alt+F9 (or whichever VT your X server uses) to get back.
 
 Building `plasma` needs the `graphics/libdrm` package, but only for its
-header files: the program itself never uses the library.
+header files: the program itself never uses the library. The scroller
+font is extracted at build time from a console font of the base system,
+`/usr/share/vt/fonts/terminus-b32.fnt`.
 
 ## Background: talking to the kernel without a library
 
@@ -202,8 +204,8 @@ flowchart TD
     E --> F[draw first frame, show it]
     F --> G{fork}
     G -->|child| M[music loop: synthesize + write to /dev/dsp]
-    G -->|parent| H{15 s elapsed?}
-    H -->|no| I[draw plasma + orb in the hidden buffer]
+    G -->|parent| H{33.75 s elapsed?}
+    H -->|no| I["draw the scene for time t in the hidden buffer"]
     I --> J[ask for a page flip at next vblank]
     J --> K[wait for the flip-done event]
     K --> H
@@ -490,6 +492,121 @@ reading graphics memory from the CPU is very slow (it is mapped
 third of the 16.7 ms available at 60 Hz (measured: 4.4 s of CPU time for
 a 15 s run, 901 page flips).
 
+### Timeline: two scenes and a transition
+
+The music is 4 bars of 16 steps, one bar lasting 1875 ms. All the times
+of the demo are whole bars, so the changes fall on the music:
+
+| Time (s)      | Bars  | On screen                                              |
+|---------------|-------|--------------------------------------------------------|
+| 0 - 22.5      | 0-11  | plasma + bouncing orb                                  |
+| 22.5 - 24.4   | 12    | a tunnel opens from its centre over the plasma (iris)  |
+| 24.4 - 33.75  | 13-17 | tunnel alone, flash on each bar, fade to black at the end |
+| all the time  |       | sine scroller with the greetings, on top                |
+
+`scene` picks what to draw for time `t`, and every effect is a function of
+`t` only, never of the previous frame. That is what lets the test build
+jump straight to any moment (`DUMP_T0`).
+
+### The sine scroller
+
+A *scroller* is text moving across the screen, the classic way for a
+demo to send greetings to other groups. A *sine* scroller also waves up
+and down.
+
+**The font.** The letters come from `terminus-b32.fnt`, one of the console
+fonts of FreeBSD. `mkfont.c` reads that file at build time and writes
+`font.h`, which `plasma.S` includes: for each character from space
+(ASCII 32) to `_` (ASCII 95), 32 rows of 16 bits, one bit per pixel. So
+the font covers digits, upper case letters and punctuation, and costs
+64 × 32 × 2 = 4 KB.
+
+```
+'A', rows 6 to 17:
+....########....
+...##########...
+..###......###..
+..##........##..
+     ...
+..############..
+```
+
+**Scaling.** Each font pixel becomes a `scl` × `scl` square, with
+`scl = height / 360`: 3 at 1080p, 2 at 720p. The text moves left by
+`t × scl / 6` pixels, so it always scrolls at about 10 characters per
+second, whatever the resolution.
+
+**Drawing column by column.** For each screen column `x`:
+
+```mermaid
+flowchart LR
+    A["X = x + t·scl/6 - width<br/>(position in the text)"] --> B["character = text[X / (16 scl)]<br/>glyph column = (X mod 16 scl) / scl"]
+    B --> C["top = h/5 + wave(x, t)"]
+    C --> D["for each of the 32 glyph rows:<br/>bit set? draw scl pixels"]
+```
+
+The wave moves each column up or down by a sine of `x` and `t`. Because
+it changes from one column to the next, the letters bend, they are not
+just moved as blocks.
+
+**Colors and shadow.** Each glyph row has its own color, computed per
+frame in `rowcol` (red with white bands that move down the letters). Each
+pixel also gets a black shadow 2 `scl` pixels below and to the right,
+written *before* the pixel itself. The columns are drawn left to right,
+so the shadow of column `x` lands on column `x + 2 scl` before that
+column's own letters are drawn: letters always cover shadows, without
+any test.
+
+### The tunnel
+
+You fly through a pipe whose wall is covered by a texture. Seen from
+inside, a pixel at distance `d` from the centre of the screen and at
+angle `a` looks at the wall at depth proportional to `1/d`: the far end
+of the pipe is the centre. So the texture coordinates of a pixel are:
+
+```
+u = a × 512 / π       around the pipe (the texture repeats 4 times)
+v = 32 × height / 2d  along the pipe
+```
+
+Moving forward is adding the time to `v`, turning is adding it to `u`.
+
+**Lookup tables.** `atan2` and a division per pixel per frame would be
+slow, but `u` and `v` depend only on the pixel position, never on time.
+So `mktunnel` computes them once at startup (with the x87 `fpatan`
+instruction for the angle) into a table holding 4 bytes per pixel:
+
+| Byte  | Content                                                   |
+|-------|-----------------------------------------------------------|
+| 0     | `u`                                                       |
+| 1     | `v`                                                       |
+| 2     | shade: brightness 0 to 32, darker toward the centre       |
+| 3     | `dq`: the distance itself (0 to 255), used by the iris     |
+
+Each frame, a pixel then costs a few additions and three memory reads:
+the table entry, the texel `tex[v + vt][u + ut]`, and its color at that
+shade. About 1 ms per frame at 1280x720 (test build).
+
+The table is `h/8` larger than the screen on each side. Each frame reads
+a screen-sized window at an offset that follows two slow sines, so the
+centre of the tunnel sways. Its size depends on the screen, so it is
+allocated with `mmap` (anonymous memory, the same call `malloc` uses).
+
+**The texture** is the classic `u xor v`: 256 × 256 values that repeat
+seamlessly, with large and small squares. Each value indexes a palette of
+256 colors from dark blue to white.
+
+**Shades.** `spal` holds the 256 colors at 64 brightness levels: level 0
+is black, 32 the color itself, 63 nearly white. Each frame, `shmap`
+shifts the level of every pixel at once:
+
+- a flash on each bar (the first one to white), fading in about 200 ms,
+- the fade to black during the last second.
+
+**The iris.** During bar 12 the tunnel is drawn on top of the plasma, but
+only for pixels whose distance `dq` is below a radius that grows with
+time; a thin white ring marks the edge. Pixels outside keep the plasma.
+
 ### Music in a second process
 
 Producing sound and drawing frames must happen at the same time, but
@@ -511,7 +628,7 @@ sequenceDiagram
     loop every frame
         P->>P: draw + page flip
     end
-    P->>C: kill(SIGKILL) after 15 s
+    P->>C: kill(SIGKILL) at the end
 ```
 
 If `/dev/dsp` cannot be opened, the child exits and the demo continues
@@ -626,14 +743,18 @@ Two test versions of `plasma` let you check its output without a
 screen or sound card. They are built from the same source with a
 preprocessor flag that adds a few lines at the start of the program:
 
-- `make plasma-audio.raw` (`-DDUMP_AUDIO`) writes the 15 s of music to
+- `make plasma-audio.raw` (`-DDUMP_AUDIO`) writes the 33.75 s of music to
   a file, see the synthesizer section.
 - `make plasma-frames.raw` (`-DDUMP_FRAMES`) draws 8 frames at
   1280x720, 117 ms apart (`DUMP_N`, `DUMP_DT` in `plasma.S`; set
-  `DUMP_DT` to 12 to see the squash frame by frame), into memory instead of the screen and writes
-  them to a file. To turn them into images:
+  `DUMP_DT` to 12 to see the squash frame by frame), into memory instead
+  of the screen and writes them to a file. `DUMP_T0` sets the time of the
+  first frame, for example to look at the iris opening. To turn them into
+  images:
 
   ```sh
+  rm -f plasma-frames.raw
+  make plasma-frames.raw DUMP_FLAGS=-DDUMP_T0=22600
   magick -size 1280x720 -depth 8 bgra:plasma-frames.raw -alpha off frame-%d.png
   ```
 
@@ -647,8 +768,12 @@ preprocessor flag that adds a few lines at the start of the program:
 - Change the horn curve (`v_hornb`, `v_hornd`, `v_hornc`) to make other
   horns, and check the result with `make plasma-frames.raw`.
 - Make the orb stretch a little vertically while it falls fast.
-- Make the screen flash on each kick drum: the beat is every
-  4 × 5625 samples = 469 ms.
+- Make the plasma flash on each kick drum: the beat is every
+  4 × 5625 samples = 469 ms (the tunnel already flashes on each bar).
+- Change the scroller `text` (upper case only: the font has ASCII 32 to
+  95), or its wave in `scroll`.
+- Replace the tunnel texture `u xor v` by another pattern that repeats
+  every 256 texels, such as a checkerboard `(u ^ v) & 0x20`.
 
 ## Limitations
 

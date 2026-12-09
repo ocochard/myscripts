@@ -9,6 +9,11 @@
  * Audio: a forked child process synthesizes a chiptune (square-wave
  * arpeggio and bass, sine kick drum) and streams it to OSS /dev/dsp.
  *
+ * Timeline: plasma + bouncing orb until T_CUT, then a tunnel opens from
+ * the centre (iris) over one bar and takes the whole screen, flashing on
+ * each bar and fading to black at the end. A sine scroller with the
+ * greetings runs on top of everything.
+ *
  * After DURATION_MS the parent kills the child, restores the previous
  * CRTC state and exits.
  *
@@ -27,7 +32,11 @@
 #define O_TRUNC		0x400
 #define CLOCK_MONOTONIC	4
 #define SIGKILL		9
-#define DURATION_MS	15000
+#define BAR_MS		1875		/* one bar of music: 16 steps */
+#define DURATION_MS	(18 * BAR_MS)	/* 33.75 s */
+#define T_CUT		(12 * BAR_MS)	/* plasma => tunnel */
+#define T_IRIS		BAR_MS		/* iris opening time */
+#define FADE_MS		1000		/* fade to black at the end */
 #define MAXCONN		32
 #define MAXMODES	256
 #define MAXW		8192
@@ -35,8 +44,13 @@
 #define ZMAX		(4 * MAXR + 4)	/* depth buffer side limit */
 #define NHORN		48		/* spheres per horn */
 #define NSPH		(1 + 2 * NHORN)	/* body + 2 horns */
+#ifndef DUMP_N
 #define DUMP_N		8		/* test build: frames to dump */
+#endif
 #define DUMP_DT		117		/* test build: ms between frames */
+#ifndef DUMP_T0
+#define DUMP_T0		0		/* test build: time of the first one */
+#endif
 
 /* From <sys/soundcard.h> (not assembler-safe, so values are copied). */
 #define SNDCTL_DSP_SPEED	0xc0045002
@@ -127,12 +141,15 @@ sinloop:
 	mov	$SYS_open, %eax
 	try	1
 	mov	%eax, fd(%rip)
+	call	mktunnel
 	xor	%r14d, %r14d
 dumploop:
 	imul	$DUMP_DT, %r14d, %eax
+	add	$DUMP_T0, %eax
 	mov	%eax, t(%rip)
-	call	render
-	call	orb
+	push	%r14
+	call	scene
+	pop	%r14
 	mov	fd(%rip), %edi
 	lea	fbuf(%rip), %rsi
 	mov	$(1280 * 720 * 4), %edx
@@ -269,12 +286,13 @@ bufloop:
 	cmp	$2, %r14d
 	jne	bufloop
 
+	call	mktunnel
+
 	/* Draw frame 0 into buffer 0 so the first thing shown is a plasma. */
 	movl	$0, t(%rip)
 	mov	fbmem(%rip), %rax
 	mov	%rax, dst(%rip)
-	call	render
-	call	orb
+	call	scene
 
 	/* Modeset: buffer 0 on the chosen CRTC/connector/mode. */
 	lea	connid(%rip), %rax
@@ -317,8 +335,7 @@ frame:
 	lea	fbmem(%rip), %rdx
 	mov	(%rdx,%rax,8), %rdx
 	mov	%rdx, dst(%rip)
-	call	render
-	call	orb
+	call	scene
 
 	mov	back(%rip), %eax		/* show it at the next vblank */
 	lea	fbid(%rip), %rdx
@@ -368,6 +385,21 @@ now:
 	div	%r8
 	add	%rcx, %rax
 	ret
+
+/*
+ * One frame of the demo at time t (ms) into the buffer at dst: plasma and
+ * orb before the cut, both plus the opening tunnel during the iris, then
+ * the tunnel alone. The scroller is drawn last, on top.
+ */
+scene:
+	cmpl	$(T_CUT + T_IRIS), t(%rip)
+	jae	1f
+	call	render
+	call	orb
+	cmpl	$T_CUT, t(%rip)
+	jb	2f
+1:	call	tunnel
+2:	jmp	scroll				/* tail call: scroll returns */
 
 /*
  * One frame at time t (ms) into the buffer at dst. Four sine terms summed
@@ -902,6 +934,440 @@ mkhorn:
 	ret
 
 /*
+ * Sine scroller: the greetings text, drawn with a 16x32 font scaled by
+ * scl = height / 360 (3 at 1080p), moving left by t * scl / 6 pixels
+ * (about 10 characters per second at any resolution).
+ * It is drawn column by column: for each screen column x, find the
+ * character and the glyph column under it, then shift the whole column
+ * up or down by a sine of x and t, which makes the text wave.
+ * Each glyph row has its own colour (rowcol, red to white bands moving
+ * down the letters), and every pixel also gets a black shadow 2 scl pixels
+ * below-right. Columns are drawn left to right, so the shadow of column x
+ * lands on column x + 2 scl before that column's own text: the text wins.
+ */
+scroll:
+	mov	height(%rip), %eax		/* scl = max(1, height / 360) */
+	xor	%edx, %edx
+	mov	$360, %ecx
+	div	%ecx
+	test	%eax, %eax
+	jnz	1f
+	inc	%eax
+1:	mov	%eax, scl(%rip)
+
+	lea	sintab(%rip), %rsi		/* rowcol[r]: R = 255, G = B = */
+	lea	rowcol(%rip), %rdi		/* S[8r - t/4] */
+	xor	%ecx, %ecx
+2:	mov	t(%rip), %eax
+	shr	$2, %eax
+	neg	%eax
+	lea	(%rax,%rcx,8), %eax
+	movzbl	%al, %eax
+	movzbl	(%rsi,%rax), %eax
+	mov	%eax, %edx
+	shl	$8, %edx
+	or	%edx, %eax
+	or	$0xff0000, %eax
+	mov	%eax, (%rdi,%rcx,4)
+	inc	%ecx
+	cmp	$32, %ecx
+	jb	2b
+
+	mov	t(%rip), %eax			/* sxoff = t * scl / 6 - width: */
+	imul	scl(%rip), %eax			/* the text starts off-screen */
+	xor	%edx, %edx			/* on the right */
+	mov	$6, %ecx
+	div	%ecx
+	sub	width(%rip), %eax
+	mov	%eax, sxoff(%rip)
+	mov	height(%rip), %eax		/* ybase = height / 5 */
+	xor	%edx, %edx
+	mov	$5, %ecx
+	div	%ecx
+	mov	%eax, ybase(%rip)
+	mov	dumb+drm_mode_create_dumb_pitch(%rip), %r8d
+	mov	scl(%rip), %r14d
+	imul	%r8d, %r14d			/* r14 = one glyph row: scl lines */
+	mov	scl(%rip), %eax			/* shadow at (+2 scl, +2 scl): */
+	add	%eax, %eax			/* r15 = its offset in bytes */
+	mov	%eax, shoffx(%rip)
+	lea	4(%r8), %edx			/* off * (pitch + 4) */
+	imul	%edx, %eax
+	mov	%eax, %r15d
+
+	xor	%ecx, %ecx			/* screen column x */
+scol:
+	mov	%ecx, %eax			/* X = position in the text */
+	add	sxoff(%rip), %eax
+	js	snext
+	mov	scl(%rip), %ebp			/* char = X / (16 scl) */
+	shl	$4, %ebp
+	xor	%edx, %edx
+	div	%ebp
+	cmp	$textlen, %eax
+	jae	sdone				/* past the end of the text */
+	mov	%eax, %r12d
+	mov	%edx, %eax			/* glyph column = rest / scl */
+	xor	%edx, %edx
+	divl	scl(%rip)
+	mov	$15, %r11d			/* its bit: 15 = leftmost */
+	sub	%eax, %r11d
+	lea	text(%rip), %r9			/* r9 = glyph of the character */
+	movzbl	(%r9,%r12), %eax
+	sub	$32, %eax
+	shl	$6, %eax			/* 32 rows of 2 bytes */
+	lea	font(%rip), %r9
+	add	%rax, %r9
+
+	/* Top of the column: ybase + (S[x / scl + t / 4] - 128) * h / 2048 */
+	mov	%ecx, %eax
+	xor	%edx, %edx
+	divl	scl(%rip)
+	mov	t(%rip), %edx
+	shr	$2, %edx
+	add	%edx, %eax
+	movzbl	%al, %eax
+	movzbl	(%rsi,%rax), %eax
+	sub	$128, %eax
+	mov	height(%rip), %edx
+	shr	$4, %edx
+	imul	%edx, %eax
+	sar	$7, %eax
+	add	ybase(%rip), %eax
+	imul	%r8d, %eax			/* rdi = &pixel(x, top) */
+	mov	dst(%rip), %rdi
+	add	%rax, %rdi
+	lea	(%rdi,%rcx,4), %rdi
+
+	xor	%r10d, %r10d			/* no shadow past the right edge: */
+	mov	%ecx, %eax			/* it then lands on the text pixel */
+	add	shoffx(%rip), %eax		/* itself and is overwritten */
+	cmp	width(%rip), %eax
+	jae	1f
+	mov	%r15, %r10
+1:
+	xor	%r12d, %r12d			/* glyph row */
+srow:
+	movzwl	(%r9,%r12,2), %eax
+	bt	%r11d, %eax
+	jnc	sskip
+	lea	rowcol(%rip), %rdx
+	mov	(%rdx,%r12,4), %ebx
+	mov	scl(%rip), %r13d
+spx:
+	movl	$0, (%rdi,%r10)			/* shadow, then text */
+	mov	%ebx, (%rdi)
+	add	%r8, %rdi
+	dec	%r13d
+	jnz	spx
+	jmp	srownext
+sskip:
+	add	%r14, %rdi
+srownext:
+	inc	%r12d
+	cmp	$32, %r12d
+	jb	srow
+snext:
+	inc	%ecx
+	cmp	width(%rip), %ecx
+	jb	scol
+sdone:
+	ret
+
+/*
+ * Tunnel lookup tables, built once. A tunnel seen from inside: a pixel at
+ * distance d from the centre and angle a sees the wall at depth 1/d, so
+ * its texture coordinates are
+ *   u = a * 512 / pi   (around the tunnel: the texture repeats 4 times)
+ *   v = 32 h / (2d)    (along the tunnel)
+ * Computing atan2 and a division per pixel per frame would be slow, so
+ * the table stores, per pixel, 4 bytes: u, v, shade (brightness 0..32,
+ * dark in the distance) and dq = the distance itself (0..255, used for
+ * the iris). It is larger than the screen by A = h/8 on each side, so the
+ * centre can sway: each frame reads a screen-sized window at an offset.
+ * It is allocated with mmap since its size depends on the mode.
+ * Also builds the texture (u xor v, the classic) and the 64 shades of
+ * its 256 colours: shade 0 black, 32 the colour, 63 nearly white.
+ */
+mktunnel:
+	mov	height(%rip), %eax
+	shr	$3, %eax
+	mov	%eax, ta(%rip)			/* A */
+	lea	(%rax,%rax), %ecx
+	mov	width(%rip), %edx
+	add	%ecx, %edx
+	mov	%edx, tw(%rip)			/* table width: w + 2A */
+	add	height(%rip), %ecx
+	mov	%ecx, th(%rip)			/* table height: h + 2A */
+	imul	%ecx, %edx
+	lea	(,%rdx,4), %rsi
+	xor	%edi, %edi
+	mov	$PROT_RW, %edx
+	mov	$MAP_ANON_PRIVATE, %r10d
+	mov	$-1, %r8d
+	xor	%r9d, %r9d
+	mov	$SYS_mmap, %eax
+	try	18
+	mov	%rax, tun(%rip)
+	mov	%rax, %rdi
+
+	cvtsi2sdl height(%rip), %xmm1
+	movsd	d_32(%rip), %xmm7
+	mulsd	%xmm1, %xmm7			/* 32 h */
+	movsd	d_32(%rip), %xmm6
+	divsd	%xmm1, %xmm6			/* 32 / h */
+	movsd	d_96(%rip), %xmm5
+	divsd	%xmm1, %xmm5			/* 96 / h */
+	xor	%r12d, %r12d
+tyloop:
+	/* Doubled coordinates from the centre, odd so never 0: 2y + 1 - th */
+	lea	1(%r12,%r12), %eax
+	sub	th(%rip), %eax
+	mov	%eax, tdy(%rip)
+	movslq	%eax, %r14
+	imul	%r14, %r14
+	xor	%r13d, %r13d
+txloop:
+	lea	1(%r13,%r13), %eax
+	sub	tw(%rip), %eax
+	mov	%eax, tdx(%rip)
+	movslq	%eax, %rax
+	imul	%rax, %rax
+	add	%r14, %rax
+	cvtsi2sd %rax, %xmm0
+	sqrtsd	%xmm0, %xmm0			/* 2d */
+	fildl	tdy(%rip)
+	fildl	tdx(%rip)
+	fpatan					/* atan2(dy, dx), -pi..pi */
+	fmuls	f_u(%rip)
+	fistpl	tmp(%rip)
+	movzbl	tmp(%rip), %ebx			/* u, wrapped to 0..255 */
+	movsd	%xmm7, %xmm1
+	divsd	%xmm0, %xmm1
+	cvttsd2si %xmm1, %eax
+	movzbl	%al, %eax			/* v */
+	shl	$8, %eax
+	or	%eax, %ebx
+	movsd	%xmm0, %xmm1
+	mulsd	%xmm6, %xmm1
+	cvttsd2si %xmm1, %eax			/* shade: 32 at d = h/2 */
+	cmp	$32, %eax
+	jbe	1f
+	mov	$32, %eax
+1:	shl	$16, %eax
+	or	%eax, %ebx
+	movsd	%xmm0, %xmm1
+	mulsd	%xmm5, %xmm1
+	cvttsd2si %xmm1, %eax			/* dq: 255 at d = 4h/3 */
+	cmp	$255, %eax
+	jbe	2f
+	mov	$255, %eax
+2:	shl	$24, %eax
+	or	%eax, %ebx
+	mov	%ebx, (%rdi)
+	add	$4, %rdi
+	inc	%r13d
+	cmp	tw(%rip), %r13d
+	jb	txloop
+	inc	%r12d
+	cmp	th(%rip), %r12d
+	jb	tyloop
+
+	lea	tex(%rip), %rdi			/* tex[v][u] = u xor v */
+	xor	%ecx, %ecx
+3:	mov	%ecx, %eax
+	shr	$8, %eax
+	xor	%ecx, %eax
+	mov	%al, (%rdi,%rcx)
+	inc	%ecx
+	cmp	$65536, %ecx
+	jne	3b
+
+	/*
+	 * spal[s][i]: colour i = (R, G, B) = (i^3/65536, i^2/256, i), dark
+	 * blue to white, at shade s (see spch).
+	 */
+	lea	spal(%rip), %rdi
+	xor	%r12d, %r12d
+4:	xor	%r13d, %r13d
+5:	mov	%r13d, %eax
+	call	spch
+	mov	%eax, %ebx
+	mov	%r13d, %eax
+	imul	%eax, %eax
+	shr	$8, %eax
+	call	spch
+	shl	$8, %eax
+	or	%eax, %ebx
+	mov	%r13d, %eax
+	imul	%eax, %eax
+	imul	%r13d, %eax
+	shr	$16, %eax
+	call	spch
+	shl	$16, %eax
+	or	%eax, %ebx
+	mov	%ebx, (%rdi)
+	add	$4, %rdi
+	inc	%r13d
+	cmp	$256, %r13d
+	jne	5b
+	inc	%r12d
+	cmp	$64, %r12d
+	jne	4b
+	ret
+
+/* eax = channel value eax (0..255) at shade r12d: below 32 it is scaled
+ * by s/32 toward black, from 32 up it moves by (s-32)/32 toward 255. */
+spch:
+	cmp	$32, %r12d
+	jae	1f
+	imul	%r12d, %eax
+	shr	$5, %eax
+	ret
+1:	mov	$255, %edx
+	sub	%eax, %edx
+	mov	%r12d, %r8d
+	sub	$32, %r8d
+	imul	%r8d, %edx
+	shr	$5, %edx
+	add	%edx, %eax
+	ret
+
+/*
+ * The tunnel at time t (>= T_CUT) into dst. Per pixel: read the table
+ * entry, add the time to u (rotation) and v (flying forward), look up the
+ * texture, then the colour at the entry's shade through shmap.
+ * shmap[shade] adds the per-frame brightness changes: a flash on each
+ * bar (to white on the first one) and the final fade to black.
+ * During the iris, pixels farther than rlim are skipped (the plasma stays)
+ * and a white ring marks its edge.
+ */
+tunnel:
+	mov	t(%rip), %eax			/* r14d = rlim: 0 => 255 */
+	sub	$T_CUT, %eax
+	mov	$999, %r14d			/* iris done: every pixel */
+	cmp	$T_IRIS, %eax
+	jae	1f
+	shl	$8, %eax
+	xor	%edx, %edx
+	mov	$T_IRIS, %ecx
+	div	%ecx
+	mov	%eax, %r14d
+1:
+	mov	t(%rip), %eax			/* flash: bar k, phase in the bar */
+	sub	$T_CUT, %eax
+	xor	%edx, %edx
+	mov	$BAR_MS, %ecx
+	div	%ecx
+	xor	%ebp, %ebp
+	test	%eax, %eax			/* none during the iris */
+	jz	2f
+	mov	$12, %ebp
+	cmp	$1, %eax
+	jne	3f
+	mov	$31, %ebp			/* first bar: nearly white */
+3:	shr	$4, %edx			/* -1 shade every 16 ms */
+	sub	%edx, %ebp
+	jns	2f
+	xor	%ebp, %ebp
+2:
+	mov	t(%rip), %eax			/* fade: up to -33 shades */
+	sub	$(DURATION_MS - FADE_MS), %eax
+	jle	4f
+	imul	$33, %eax
+	xor	%edx, %edx
+	mov	$FADE_MS, %ecx
+	div	%ecx
+	sub	%eax, %ebp
+4:
+	lea	shmap(%rip), %rdi		/* shmap[s] = 1024 * */
+	xor	%ecx, %ecx			/* clamp(s + ebp, 0, 63) */
+5:	lea	(%rcx,%rbp), %eax
+	test	%eax, %eax
+	jns	6f
+	xor	%eax, %eax
+6:	cmp	$63, %eax
+	jbe	7f
+	mov	$63, %eax
+7:	shl	$10, %eax
+	mov	%eax, (%rdi,%rcx,4)
+	inc	%ecx
+	cmp	$33, %ecx
+	jb	5b
+
+	/* Window into the table: ox = A + A sin, oy = A + A sin, slower. */
+	lea	sintab(%rip), %rsi
+	mov	t(%rip), %eax
+	shr	$4, %eax
+	movzbl	%al, %eax
+	movzbl	(%rsi,%rax), %ebx
+	imul	ta(%rip), %ebx
+	shr	$7, %ebx			/* ox = S * 2A / 256 */
+	mov	t(%rip), %eax
+	shr	$5, %eax
+	add	$64, %eax
+	movzbl	%al, %eax
+	movzbl	(%rsi,%rax), %eax
+	imul	ta(%rip), %eax
+	shr	$7, %eax			/* oy */
+	imul	tw(%rip), %eax
+	add	%ebx, %eax
+	mov	tun(%rip), %rsi
+	lea	(%rsi,%rax,4), %rsi		/* rsi = table row for y = 0 */
+	mov	tw(%rip), %r15d
+	shl	$2, %r15d			/* table row size */
+	mov	t(%rip), %r11d
+	shr	$3, %r11d			/* u offset: rotation */
+	mov	t(%rip), %r12d
+	shr	$2, %r12d			/* v offset: forward */
+	lea	tex(%rip), %r8
+	lea	spal(%rip), %r9
+	lea	shmap(%rip), %r10
+	mov	width(%rip), %ebx
+	mov	dst(%rip), %rdi
+	mov	height(%rip), %r13d
+trow:
+	xor	%ecx, %ecx
+tpix:
+	mov	(%rsi,%rcx,4), %eax		/* dq:shade:v:u */
+	mov	%eax, %edx
+	shr	$24, %edx
+	cmp	%r14d, %edx			/* outside the iris */
+	jae	tnext
+	mov	%r14d, %ebp
+	sub	%edx, %ebp
+	cmp	$2, %ebp			/* on its edge */
+	jbe	twhite
+	movzbl	%ah, %ebp			/* (v + vt) << 8 */
+	add	%r12d, %ebp
+	shl	$8, %ebp
+	movzwl	%bp, %ebp
+	movzbl	%al, %edx			/* u + ut */
+	add	%r11d, %edx
+	movzbl	%dl, %edx
+	or	%edx, %ebp
+	movzbl	(%r8,%rbp), %edx		/* texel */
+	shr	$16, %eax
+	movzbl	%al, %eax
+	mov	(%r10,%rax,4), %eax		/* shade row offset */
+	lea	(%rax,%rdx,4), %eax
+	mov	(%r9,%rax), %eax
+	mov	%eax, (%rdi,%rcx,4)
+tnext:
+	inc	%ecx
+	cmp	%ebx, %ecx
+	jb	tpix
+	add	%r15, %rsi
+	mov	dumb+drm_mode_create_dumb_pitch(%rip), %eax
+	add	%rax, %rdi
+	dec	%r13d
+	jnz	trow
+	ret
+twhite:
+	movl	$0xffffff, (%rdi,%rcx,4)
+	jmp	tnext
+
+/*
  * Child process: techno synthesizer. Never returns.
  *
  * The song is 4 bars of 16 steps over Am F C G at 128 BPM. A beat is
@@ -1146,6 +1612,23 @@ f_lz:	.float	0.6219
 f_hx:	.float	-0.2784				/* half vector H */
 f_hy:	.float	0.3341
 f_hz:	.float	0.9005
+f_u:	.float	162.97466			/* 512 / pi */
+	.p2align 3
+d_32:	.double	32
+d_96:	.double	96
+
+/* Scroller text: ASCII 32..95 only (upper case), see font. */
+text:	.ascii	"GREETINGS FROM FREEBSD!    100% X86-64 ASSEMBLY, NO LIBC, "
+	.ascii	"NO LIBDRM, JUST SYSCALLS...    HELLO TO THE CORE TEAM, ALL "
+	.ascii	"SRC, PORTS AND DOC COMMITTERS, THE FREEBSD FOUNDATION, "
+	.ascii	"BEASTIE, AND OUR FRIENDS AT OPENBSD, NETBSD AND "
+	.ascii	"DRAGONFLY...    THE POWER TO SERVE!"
+	.set	textlen, . - text
+
+/* 16x32 glyphs of ASCII 32..95, 32 rows of 16 bits (bit 15 = left). */
+	.p2align 1
+font:
+#include "font.h"
 
 	.bss
 	.p2align 4
@@ -1206,6 +1689,21 @@ tmpf:	.space	4
 rpxx:	.space	4
 rpxy:	.space	4
 zbuf:	.space	4 * ZMAX * ZMAX
+scl:	.space	4
+sxoff:	.space	4
+ybase:	.space	4
+shoffx:	.space	4
+ta:	.space	4
+tw:	.space	4
+th:	.space	4
+tdx:	.space	4
+tdy:	.space	4
+rowcol:	.space	4 * 32
+shmap:	.space	4 * 33
+	.p2align 3
+tun:	.space	8
+tex:	.space	256 * 256
+spal:	.space	4 * 256 * 64
 #ifdef DUMP_FRAMES
 fbuf:	.space	1280 * 720 * 4
 #endif

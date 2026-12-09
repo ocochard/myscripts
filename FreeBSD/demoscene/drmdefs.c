@@ -32,6 +32,7 @@ main(void)
 	D(DRM_MODE_CONNECTED, 1);
 	D(PROT_RW, PROT_READ | PROT_WRITE);
 	D(MAP_SHARED, MAP_SHARED);
+	D(MAP_ANON_PRIVATE, MAP_ANON | MAP_PRIVATE);
 	S(drm_mode_card_res);
 	O(drm_mode_card_res, crtc_id_ptr);
 	O(drm_mode_card_res, connector_id_ptr);
