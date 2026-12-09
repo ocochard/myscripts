@@ -1,0 +1,518 @@
+# Demoscene on FreeBSD, in assembly
+
+A *demo* (or *intro*, when it is size-limited) is a program that generates
+real-time graphics and music, usually under a strict size limit such as
+4 KB or 64 KB. Instead of loading images and MP3 files, everything is
+computed by code: pictures from math formulas, sound from oscillators.
+
+This directory contains two small programs for FreeBSD on x86-64 (amd64),
+written in assembly without any library, not even the C library:
+
+| Program  | Size    | What it does                                                 |
+|----------|---------|--------------------------------------------------------------|
+| `tone`   | ~1 KB   | Plays a short melody on the sound card                       |
+| `plasma` | ~3 KB   | Full-screen animated plasma at 60 fps, with techno music    |
+
+The goal is to understand what really happens between a program and the
+operating system, with nothing hidden.
+
+## Building and running
+
+```sh
+make            # builds tone and plasma
+./tone          # plays 3 seconds of sound
+```
+
+`plasma` takes over the screen, so it cannot run inside a graphical
+session (X11 or Wayland). Switch to a text console first:
+
+1. Press Ctrl+Alt+F1 and log in.
+2. `cd` to this directory and run `./plasma`. It lasts 15 seconds.
+3. Press Ctrl+Alt+F9 (or whichever VT your X server uses) to get back.
+
+Building `plasma` needs the `graphics/libdrm` package, but only for its
+header files: the program itself never uses the library.
+
+## Background: talking to the kernel without a library
+
+### What the C library normally does for you
+
+When a C program calls `write(fd, buf, n)`, the function `write` lives in
+the C library (libc). It does very little: it puts the arguments in CPU
+registers and executes one special instruction, `syscall`, which jumps
+into the kernel. The kernel does the real work and returns a result.
+
+Our programs skip libc and execute `syscall` themselves.
+
+```mermaid
+flowchart LR
+    subgraph User space
+        A[C program] -->|"write(fd, buf, n)"| B[libc]
+        C[our assembly program]
+    end
+    subgraph Kernel
+        D[system call handler] --> E[sound driver / GPU driver]
+    end
+    B -->|syscall instruction| D
+    C -->|syscall instruction| D
+```
+
+### The FreeBSD calling convention for system calls
+
+Each system call has a number (listed in `/usr/include/sys/syscall.h`).
+On FreeBSD/amd64:
+
+| Register | Role                                  |
+|----------|---------------------------------------|
+| `rax`    | system call number, then the result   |
+| `rdi`    | 1st argument                          |
+| `rsi`    | 2nd argument                          |
+| `rdx`    | 3rd argument                          |
+| `r10`    | 4th argument                          |
+| `r8`     | 5th argument                          |
+| `r9`     | 6th argument                          |
+
+If the call fails, the kernel sets the CPU's *carry flag* and puts the
+error code in `rax`. So `jc fail` ("jump if carry") right after `syscall`
+is the error check. (Linux does this differently: it returns a negative
+number.) On the way back, the CPU and the kernel also change other
+registers: `rcx` and `r11` (used by the `syscall` instruction itself),
+`rdx` (a second result, used by `fork`), and `r8`, `r9`, `r10`, which
+FreeBSD sets to zero so that no kernel data leaks to the program (see
+`fast_syscall` in `sys/amd64/amd64/exception.S`). Only `rbx`, `rbp`,
+`rsp`, `rdi`, `rsi` and `r12` to `r15` keep their value, and even `rdi`
+and `rsi` still hold the arguments we passed. So a value that must
+survive a system call goes in `rbx`, `rbp`, `r12`-`r15`, or in memory.
+
+The synthesizer in `plasma` had a bug of exactly this kind: it loaded
+the address of the sine table into `rsi` once, but the `write` call that
+sends each chunk of sound puts the buffer address in `rsi`. From the
+second chunk on, the kick drum read audio samples instead of sine values.
+The fix is to reload `rsi` before each chunk.
+
+Example: `open("/dev/dsp", O_WRONLY)` in assembly:
+
+```asm
+	lea	dsp(%rip), %rdi		# 1st argument: address of the string
+	mov	$O_WRONLY, %esi		# 2nd argument: flags
+	mov	$SYS_open, %eax		# system call number (5)
+	syscall				# enter the kernel
+	jc	fail			# carry set => error
+	mov	%rax, %r12		# rax = the new file descriptor
+```
+
+### Reading the assembly (AT&T syntax)
+
+The sources use the GNU/LLVM "AT&T" syntax. The rules you need:
+
+- Operand order is **source, destination**: `mov %eax, %ebx` copies eax
+  into ebx.
+- `%` marks a register, `$` marks a constant: `mov $5, %eax` puts 5 in eax.
+- `8(%rbx)` means "memory at address rbx + 8". `(%rsi,%rax,4)` means
+  "memory at rsi + rax*4", which is how we index arrays of 4-byte values.
+- `name(%rip)` means "the variable `name`". The address is computed
+  relative to the current instruction, which works wherever the program
+  is loaded.
+- `lea` ("load effective address") computes an address without reading
+  memory. It is also used as a cheap way to add numbers.
+- Size suffixes: `movl` = 4 bytes, `movzbl` = load 1 byte and zero-extend
+  it to 4 bytes. Registers `eax`, `ebx`... are the low 32 bits of `rax`,
+  `rbx`...; writing a 32-bit register clears the upper 32 bits.
+- Local labels such as `1:` are referenced as `1f` (next `1:` forward) or
+  `1b` (previous one backward).
+
+The files end in `.S` (capital S): the C preprocessor runs first, so
+`#include` and `#define` work, which lets us use `SYS_open` instead of
+the raw number 5.
+
+### Making a valid FreeBSD executable
+
+Executables are ELF files. An ELF header contains an "OS/ABI" byte, and
+FreeBSD refuses to run an executable that is not marked as FreeBSD (it
+could be a Linux program). The `Makefile` runs `brandelf -t FreeBSD` after
+linking to set it. Other linker options keep the file small:
+
+- `-nostdlib -static`: no libc, no dynamic loader.
+- `-e _start`: the program starts at our `_start` label (there is no
+  `main`; that is a libc convention).
+- `-s`: remove the symbol table.
+- `-N`: put code and data in a single segment, which avoids padding
+  between segments.
+
+Variables in the `.bss` section (big buffers) take no space in the file:
+the kernel creates them filled with zeros when the program starts.
+
+## `tone`: making sound
+
+FreeBSD uses OSS (Open Sound System). The sound card is the file
+`/dev/dsp`: you configure it with `ioctl` and then simply `write` audio
+samples into it.
+
+A *sample* is the position of the loudspeaker membrane at one instant,
+here a signed 16-bit number (-32768 to 32767). At 48000 samples per
+second, one second of mono sound is 96000 bytes.
+
+```mermaid
+flowchart TD
+    A["open /dev/dsp"] --> B["ioctl SETFMT: 16-bit little endian"]
+    B --> C["ioctl CHANNELS: 1 (mono)"]
+    C --> D["ioctl SPEED: 48000 Hz"]
+    D --> E["compute 6 notes into a buffer"]
+    E --> F["write the buffer 4 times"]
+    F --> G["exit"]
+```
+
+### A square wave
+
+The simplest musical sound is a *square wave*: the signal stays at +A for
+a while, then at -A for the same time, and repeats. The time spent on
+each side is the *half period*. At 48000 samples/s, a 440 Hz note (the
+"A" of a tuning fork) has a period of 48000 / 440 = 109 samples, so a
+half period of about 55 samples.
+
+```
+ +A  ┌──55──┐      ┌──────┐
+     │      │      │      │
+  0 ─┼──────┼──────┼──────┼──
+     │      │      │      │
+ -A  ┘      └──55──┘      └──
+```
+
+The program keeps a countdown; each time it reaches 0 the sign flips.
+The amplitude A is the number of samples left in the note, so the note
+gets quieter over time (a *decay envelope*), which sounds like a plucked
+string rather than a beep.
+
+A trick used everywhere in these programs: to output either +A or -A
+without an `if`, keep a mask in `edx` that is either 0 or -1 (all bits
+set). Then `(A xor edx) - edx` equals A when edx = 0, and -A when
+edx = -1 (this is how two's complement negation works: flip the bits,
+add one).
+
+## `plasma`: graphics, vsync and music
+
+### The big picture
+
+```mermaid
+flowchart TD
+    A[build sine table] --> B["open /dev/dri/card0"]
+    B --> C[find a connected screen and its resolution]
+    C --> D[save the current display state]
+    D --> E[create 2 image buffers and map them in memory]
+    E --> F[draw first frame, show it]
+    F --> G{fork}
+    G -->|child| M[music loop: synthesize + write to /dev/dsp]
+    G -->|parent| H{15 s elapsed?}
+    H -->|no| I[draw next frame in the hidden buffer]
+    I --> J[ask for a page flip at next vblank]
+    J --> K[wait for the flip-done event]
+    K --> H
+    H -->|yes| L[kill child, restore display, exit]
+```
+
+### How Linux/FreeBSD see a screen: DRM/KMS
+
+The GPU driver (here `amdgpu`, from the `drm-kmod` package) exposes the
+display through the file `/dev/dri/card0`. KMS (Kernel Mode Setting)
+describes the display hardware as a chain of objects, each with a
+numeric ID:
+
+```mermaid
+flowchart LR
+    DB["dumb buffer<br/>(pixels in memory)"] --> FB["framebuffer<br/>(buffer + format)"]
+    FB --> CRTC["CRTC<br/>(scans the image out,<br/>line by line, 60 times/s)"]
+    CRTC --> ENC[encoder<br/>HDMI, DP...]
+    ENC --> CON["connector<br/>(the physical port<br/>a monitor is plugged in)"]
+```
+
+- A **connector** is a physical port. We ask each one whether a monitor
+  is connected, and which *modes* (resolution + refresh rate) it
+  supports. The first mode is the preferred one.
+- A **CRTC** (historical name: Cathode Ray Tube Controller) reads an
+  image from memory and sends it to the screen, line by line.
+- A **dumb buffer** is a plain block of memory that the CPU can draw in.
+  "Dumb" because the GPU does not compute anything in it; we write every
+  pixel ourselves.
+- A **framebuffer** wraps a buffer with its width, height and pixel
+  format so the CRTC can display it.
+
+Each step is an `ioctl` on `/dev/dri/card0` with a C structure as
+argument. The program fills the structure in memory, passes its address,
+and the kernel fills in the answers:
+
+| Step | ioctl              | Input we give                    | Answer we use            |
+|------|--------------------|----------------------------------|--------------------------|
+| 2    | `GETRESOURCES`     | arrays to fill                   | connector and CRTC IDs   |
+| 5    | `GETCONNECTOR`     | connector ID, array for modes    | connected? modes         |
+| 6    | `GETENCODER`       | encoder ID                       | the CRTC driving it      |
+| 7    | `GETCRTC`          | CRTC ID                          | current state (to restore) |
+| 9    | `CREATE_DUMB`      | width, height, 32 bits/pixel     | handle, pitch, size      |
+| 10   | `ADDFB`            | handle, size, format             | framebuffer ID           |
+| 11   | `MAP_DUMB`         | handle                           | offset for `mmap`        |
+| 13   | `SETCRTC`          | CRTC, framebuffer, connector, mode | (display switches)     |
+| 15   | `PAGE_FLIP`        | CRTC, framebuffer, "send event"  | (flip at next vblank)    |
+
+The numbers in the first column are also the program's **exit status**
+when that step fails (see the `try` and `drm` macros at the top of
+`plasma.S`). For example `./plasma; echo $?` printing `13` means
+`SETCRTC` was refused, usually because X still owns the display.
+
+### Where the structure layouts come from
+
+The kernel expects the exact C structure layout (field offsets in bytes).
+Copying them by hand would be error-prone, so `drmdefs.c` is a small C
+program that prints them using `offsetof()` and `sizeof()` on the real
+headers. The `Makefile` runs it to generate `drmdefs.h`, which the
+assembly includes. For example:
+
+```c
+#define drm_mode_create_dumb_pitch   20
+```
+
+lets the assembly write `dumb+drm_mode_create_dumb_pitch(%rip)` to read
+the `pitch` field of the structure stored at `dumb`.
+
+### Drawing pixels: memory mapping
+
+`mmap` makes the buffer appear in the program's memory. From then on,
+drawing is just writing 4-byte values to memory, one per pixel, in the
+format `0x00RRGGBB`. Pixel (x, y) is at:
+
+```
+address = buffer + y * pitch + x * 4
+```
+
+The *pitch* (bytes per line) is given by the kernel and can be larger
+than `width * 4`, because hardware sometimes needs aligned lines.
+
+### Vsync with double buffering
+
+The screen reads the image 60 times per second, from top to bottom. If
+we draw into the image *while* it is being displayed, the top of the
+screen shows the new frame and the bottom the old one: this is called
+*tearing*.
+
+The fix is to have two buffers. One is on screen (*front*), the other is
+hidden (*back*). We draw in the back buffer, then ask the kernel to swap
+them (*page flip*) during the *vertical blank* (vblank), the short pause
+between two screen refreshes. The kernel sends an event on
+`/dev/dri/card0` when the flip is done; a blocking `read` waits for it.
+
+```mermaid
+sequenceDiagram
+    participant P as plasma
+    participant K as kernel (DRM)
+    participant S as screen
+    Note over S: shows buffer 0
+    P->>P: draw frame in buffer 1
+    P->>K: PAGE_FLIP(buffer 1, event)
+    P->>K: read() (blocks)
+    S-->>K: vertical blank
+    K->>S: switch to buffer 1
+    K-->>P: flip-complete event
+    Note over P: buffer 0 is now hidden: draw there
+    P->>P: draw frame in buffer 0
+    P->>K: PAGE_FLIP(buffer 0, event)
+```
+
+Side effect: the program waits most of the time instead of drawing as
+fast as possible. It runs at exactly the monitor's refresh rate and uses
+little CPU (about 2 s of CPU for a 15 s run on a Ryzen 7 7735HS, at
+1920x1080).
+
+### The plasma effect
+
+A plasma is a sum of sine waves, turned into colors.
+
+**Sine table.** Computing `sin()` for each of two million pixels per
+frame would be slow, so the program computes 256 values once at start
+(with the x87 floating-point `fsin` instruction) and stores them as
+bytes:
+
+```
+sintab[i] = 128 + 127 * sin(2 * pi * i / 256)      (0..255)
+```
+
+A full circle is 256 steps, so an angle is just a byte: adding angles
+and wrapping around at 256 is done for free by keeping only the low 8
+bits (`movzbl %al, %eax`).
+
+**Sum of waves.** For each pixel, with `t` the time in milliseconds and
+`S` the sine table:
+
+```
+v = S[x/4 + t/16]                 vertical stripes moving sideways
+  + S[y/4 + t/32]                 horizontal stripes moving down
+  + S[(x+y)/8 - t/16]             diagonal stripes
+  + S[S[x/8 - t/32] + S[y/8 + t/64]]   a sine of sines: the wobbly blobs
+```
+
+Each term is 0..255, so `v` is 0..1020, and `v / 4` is 0..255. Divisions
+by powers of two are shifts (`shr`), which are much cheaper than `div`.
+
+**Palette.** `v / 4` is not a color yet; it is an index into a table of
+256 colors. The palette is recomputed each frame with red, green and
+blue following sine waves of different speeds, so colors cycle even
+where `v` does not change:
+
+```mermaid
+flowchart LR
+    XY["pixel (x, y), time t"] --> V["v = sum of 4 sines (0..1020)"]
+    V --> I["index = v / 4 (0..255)"]
+    I --> PAL["palette[index]"]
+    PAL --> PX["0x00RRGGBB written to the buffer"]
+```
+
+**Speed.** Terms that depend only on `x` are computed once per frame into
+two tables (`xa`, `xb`), terms that depend only on `y` once per line, so
+the innermost loop (`pixloop`) only does table lookups, additions and one
+memory write.
+
+### Music in a second process
+
+Producing sound and drawing frames must happen at the same time, but
+writing to `/dev/dsp` blocks until the sound card has room. The simplest
+solution is to split the program in two with `fork`: the kernel makes an
+identical copy of the process. `fork` returns 0 in the copy (the
+*child*) and the child's process ID in the original (the *parent*).
+
+```mermaid
+sequenceDiagram
+    participant P as parent (video)
+    participant C as child (music)
+    participant A as /dev/dsp
+    P->>C: fork()
+    loop every 117 ms of music (one 16th note)
+        C->>C: synthesize 5625 samples
+        C->>A: write() (blocks while the card is busy)
+    end
+    loop every frame
+        P->>P: draw + page flip
+    end
+    P->>C: kill(SIGKILL) after 15 s
+```
+
+If `/dev/dsp` cannot be opened, the child exits and the demo continues
+in silence.
+
+### The synthesizer
+
+The music is in a techno style. The song is a loop of 4 bars over the
+chords A minor, F, C, G, at 128 beats per minute. Each bar has 4 beats,
+and each beat has 4 *steps* (sixteenth notes): 60 / 128 / 4 = 117 ms, or
+5625 samples. The position of the step inside its beat (`step % 4`)
+decides which instruments play, and they are mixed by adding their
+samples:
+
+| Position in beat | 0 (on the beat) | 1         | 2 (off-beat)    | 3                 |
+|------------------|-----------------|-----------|-----------------|-------------------|
+| kick drum        | starts          | rings out |                 |                   |
+| bass             |                 |           | root            | root, octave up   |
+| hi-hat           |                 |           | yes             |                   |
+| lead arpeggio    | yes             | yes       | yes             | yes               |
+
+| Instrument | Waveform                | Notes                                   | Envelope                 |
+|------------|-------------------------|-----------------------------------------|--------------------------|
+| kick drum  | sine                    | starts at 180 Hz, falls fast to 55 Hz   | loud, exponential, ~200 ms |
+| bass       | sawtooth + sine "sub"   | chord root, two octaves down (A = 55 Hz) | plucked: decays over the step |
+| hi-hat     | white noise             |                                         | 31 ms decay              |
+| lead       | square                  | chord note `step % 4`, one octave up    | quiet, decays over the step |
+
+The kick "on every beat" (four-on-the-floor) and the bass on the
+off-beat are the backbone of most techno and house music. Keeping the
+bass silent while the kick rings avoids two low sounds fighting each
+other; producers get the same effect with "sidechain compression".
+
+The kick's state (pitch, phase, volume) is kept in memory between chunks
+because it lasts longer than one step, and system calls happen between
+steps.
+
+**Phase accumulators.** Instead of counting half periods as in `tone`,
+each oscillator keeps a 32-bit *phase* that represents one full cycle
+from 0 to 2^32. Each sample, it adds an increment:
+
+```
+increment = frequency * 2^32 / 48000
+```
+
+The 32-bit addition wraps around automatically at the end of each
+cycle. Then:
+
+- the top bit of the phase (`sar $31`) is 0 for the first half of the
+  cycle and 1 for the second half: that is a square wave;
+- the top 8 bits (`shr $24`) are an angle for the sine table: a sine wave;
+- the phase read as a *signed* number goes from -2^31 up to 2^31 - 1 and
+  then jumps back: that is a sawtooth wave (`sar $19` scales it down to
+  -4096..4095). A sawtooth contains many harmonics, so it sounds
+  "fatter" than a sine; the sine sub-oscillator at the same pitch adds
+  weight in the lowest frequencies.
+
+The hi-hat uses *noise*: random numbers from a linear congruential
+generator (`x = x * 1103515245 + 12345`, the classic C `rand()`
+formula). Random samples contain all frequencies at once, which sounds
+like "tss".
+
+Changing octave is just multiplying or dividing the increment by 2
+(`shl $1`, `shr $2`). The kick drum lowers its own increment by 1/1024 at
+each sample until it reaches 55 Hz, which makes the "boom" pitch drop.
+Its volume is multiplied by 1 - 1/4096 at each sample, an *exponential
+decay* like a real drum: it loses 12 dB per step and is about 24 dB
+quieter after two steps (234 ms).
+
+**Saturation.** Headphones and small speakers reproduce 50 Hz poorly,
+and our ears are not very sensitive there either. Techno producers make
+the kick and bass louder and more audible by *saturating* them: loud
+samples are bent toward the maximum instead of growing further. That
+adds harmonics (2x, 3x the frequency) that the ear hears well, and the
+brain fills in the low fundamental. The program uses a smooth curve
+(a "soft clipper"), with x clamped to -32767..32767:
+
+```
+y = (3x - x^3 / 2^30) / 2
+```
+
+For small x, y is about 1.5x; as x approaches 32768, y flattens out at
+32768 with no sharp corner (a sharp corner would sound harsh). The kick
+is driven to about 46700 before the curve, so its peaks are always
+rounded. The result is scaled by 3/4 and then the hi-hat and lead are
+added, so the total stays under the 16-bit limit of 32767.
+
+```mermaid
+flowchart LR
+    K[kick] --> S1(("+"))
+    B[bass] --> S1
+    S1 --> SAT["soft clip<br/>then x 3/4"]
+    SAT --> S2(("+"))
+    H[hi-hat] --> S2
+    L[lead] --> S2
+    S2 --> OUT["16-bit sample"]
+```
+
+**Checking the result.** `make plasma-audio.raw` builds a test version
+of `plasma` (assembled with `-DDUMP_AUDIO`) that skips the video and
+writes the music to the file `plasma-audio.raw` (48 kHz, signed 16-bit,
+mono) instead of the sound card. This lets you measure what the program
+really produces, for example its peak level and how its energy is spread
+across frequencies, with any audio tool or a few lines of Python and
+NumPy. For the current version: peak -2 dBFS (decibels below the maximum
+value), average (RMS) level -9.9 dBFS, and 86% of the energy below
+120 Hz.
+
+## Things to try
+
+- Change `DURATION_MS`, or the shifts in the plasma formula (`shr $2`,
+  `shr $3`...) to zoom in or out.
+- Change the palette phases (`85`, `170`) or speeds for other colors.
+- Change the `chords` table (the comments show which note is which) to
+  write another song.
+- Make the screen flash on each kick drum: the beat is every
+  4 × 5625 samples = 469 ms.
+
+## Limitations
+
+- Pressing Ctrl-C during the demo skips the display restore. The kernel
+  usually restores the console when the device is closed anyway.
+- Audio and video share the same start time but are not synchronized
+  beyond that; the sound card buffer adds a small delay.
+- Only the first connected screen is used, at its preferred resolution
+  (up to 8192 pixels wide).

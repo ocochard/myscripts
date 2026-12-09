@@ -1,0 +1,7 @@
+tone
+plasma
+plasma-dump
+*.o
+drmdefs
+drmdefs.h
+plasma-audio.raw
