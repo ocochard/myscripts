@@ -1,10 +1,12 @@
-From dab1e77938cfc216f9bb7ca4c6c81322910b6cc7 Mon Sep 17 00:00:00 2001
+From 993e2f9e727d06f4718e4ac03f828f72d7e5c04c Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 12 Nov 2026 17:30:31 +0000
-Subject: [PATCH 02/11] lindebugfs: export debugfs_create_devm_seqfile()
+Subject: [PATCH] lindebugfs: export debugfs_create_devm_seqfile()
 
 Added in 3521cce445d4 but missing from EXPORT_SYMS, so modules using it
 fail to load with an undefined symbol.
+
+Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/125
 ---
  sys/modules/lindebugfs/Makefile | 1 +
  1 file changed, 1 insertion(+)
@@ -22,5 +24,5 @@ index 44041011b407..34acaf875ec8 100644
  EXPORT_SYMS+=	debugfs_create_file
  EXPORT_SYMS+=	debugfs_create_file_size
 -- 
-2.56.0
+2.56.1
 

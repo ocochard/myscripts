@@ -1,8 +1,7 @@
-From f38f6c8c4a44c1f1963878997fd5a47deadc510e Mon Sep 17 00:00:00 2001
+From 6c6579a0f9ef9038e2d98f93b69f2903858de57c Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 12 Nov 2026 17:30:31 +0000
-Subject: [PATCH 03/11] mt76: mt7925: depend on lindebugfs when debugfs is
- built
+Subject: [PATCH] mt76: mt7925: depend on lindebugfs when debugfs is built
 
 The kernel linker resolves symbols only through a module's own
 dependencies; only mt76_core declared lindebugfs.
@@ -23,5 +22,5 @@ index e2498659c884..086a9ca5b2e9 100644
 +MODULE_DEPEND(mt7925_pci, lindebugfs, 1, 1, 1);
 +#endif
 -- 
-2.56.0
+2.56.1
 

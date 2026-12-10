@@ -1,14 +1,15 @@
-From 2ade974f85db9dc56961a76b7d2190bec28c6265 Mon Sep 17 00:00:00 2001
+From 5d2c7b9bea75faa0de94bf0d65ce60abe0b1b01d Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 12 Nov 2026 17:30:31 +0000
-Subject: [PATCH 04/11] mt76: mt7925: do not hang kldload when hardware init
- fails
+Subject: [PATCH] mt76: mt7925: do not hang kldload when hardware init fails
 
 The FreeBSD-only wait in mt7925_register_device() was only woken on
-success; wake it on the failure paths too and return ENXIO.
+success; wake it on the failure paths too and return ENXIO.  Probe then
+tears down the DMA set up before the init work, as remove does.
 ---
  sys/contrib/dev/mediatek/mt76/mt7925/init.c | 19 ++++++++++++++++++-
- 1 file changed, 18 insertions(+), 1 deletion(-)
+ sys/contrib/dev/mediatek/mt76/mt7925/pci.c  |  5 +++++
+ 2 files changed, 23 insertions(+), 1 deletion(-)
 
 diff --git a/sys/contrib/dev/mediatek/mt76/mt7925/init.c b/sys/contrib/dev/mediatek/mt76/mt7925/init.c
 index 3b7c1668dc61..8a7b49ebcda5 100644
@@ -69,6 +70,22 @@ index 3b7c1668dc61..8a7b49ebcda5 100644
  #endif
  
  	return 0;
+diff --git a/sys/contrib/dev/mediatek/mt76/mt7925/pci.c b/sys/contrib/dev/mediatek/mt76/mt7925/pci.c
+index 5831892dd1d4..c88eae3d0389 100644
+--- a/sys/contrib/dev/mediatek/mt76/mt7925/pci.c
++++ b/sys/contrib/dev/mediatek/mt76/mt7925/pci.c
+@@ -423,6 +423,11 @@ static int mt7925_pci_probe(struct pci_dev *pdev,
+ 		goto err_free_irq;
+ 
+ 	ret = mt7925_register_device(dev);
++#if defined(__FreeBSD__)
++	/* Probe fails after mt7925_dma_init(): tear down as remove does. */
++	if (ret)
++		mt7925e_unregister_device(dev);
++#endif
+ 	if (ret)
+ 		goto err_free_irq;
+ 
 -- 
-2.56.0
+2.56.1
 

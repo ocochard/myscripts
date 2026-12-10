@@ -1,122 +1,59 @@
-# Review: pr/lkpi-mt7925 (7 commits on upstream/main 6dc19a71f70c)
+# Review: pr/lkpi-mt7925 (7 commits on freebsd/main ab60823017a7, 2026-12-10)
 
-41b3115f0963b6bd49c68f2e39c7597d2a277ce1 ("LinuxKPI: idr: allow lookups after idr_destroy()")
-14dff05aacbe276b1e26454188185fff2d44dea2 ("lindebugfs: export debugfs_create_devm_seqfile()")
-7a33f51ee9fab5c4041e06e0932b26f55c61bb9d ("LinuxKPI: skbuff: make napi_consume_skb() free the skb")
-a3716ed1cecb4afaef0c38279706ff164d306c2b ("LinuxKPI: page pool: work without PAGE_IS_LKPI_PAGE")
-f10864237827ed394110352dd3de4a8be20ebedd ("LinuxKPI: skbuff: cache skb data allocations below mem_limit")
-e656e32dcec51a9818cccc68e74e3f090a842acb ("LinuxKPI: 802.11: set an airtime estimate on dequeued frames")
-aea19cb07db668eb5ea78f19bf08d056ae550df2 ("LinuxKPI: 802.11: request TX status only when needed")
+5ede9570a48706d69c6b30e341a14d44c8294ff8 ("LinuxKPI: idr: allow lookups after idr_destroy()")
+4c3820dd5e3d990ffcd07191e2104e04ec50d588 ("lindebugfs: export debugfs_create_devm_seqfile()")
+bf108e595b881ba8626a38422adaaea9e92a5b13 ("LinuxKPI: skbuff: make napi_consume_skb() free the skb")
+6ae5b626bbbfa71e639cbcdea8474fc71ad8ab6b ("LinuxKPI: page pool: work without PAGE_IS_LKPI_PAGE")
+b990887df35a519299960fab3d5d7bee5810bd96 ("LinuxKPI: skbuff: cache skb data allocations below mem_limit")
+4256a2d0499dc28f1bbef7df04f9be18e8783194 ("LinuxKPI: 802.11: set an airtime estimate on dequeued frames")
+7b2a52bfc99b9e0e6c34084919e43392bf4ee1d7 ("LinuxKPI: 802.11: request TX status only when needed")
 
-## Bugs
+## Serious bugs
 
-POSTCR-a3716ed1cecb4afaef0c38279706ff164d306c2b-1: lkpi___skb_linearize() frees page-pool frags and head with __free_page()/skb_free_frag(), leaking the side-table entry and its DMA mapping
+I found no new runtime bug in the seven commits. I found one pre-existing bug, which these commits now make reachable:
 
-a3716ed1cecb converts linuxkpi_kfree_skb() to return `_SKB_PP_RECYCLE`
-frags and heads through page_pool_put_full_page(), but
-lkpi___skb_linearize() (linux_skbuff.c, same file) still frees every frag
-with __free_page() and an external head with skb_free_frag(), regardless
-of `_SKB_PP_RECYCLE`. The page goes back to the VM while its
-`lkpi_pp_page` stays in `lkpi_pp_hash[]` and its dma_map_page_attrs()
-mapping is never unmapped. Reachable with in-tree code alone:
-mt76_dma_rx_process() builds a multi-buffer RX skb from pool pages
-(napi_build_skb() + skb_mark_for_recycle() + mt76_add_fragment()), and
-mt7925_mcu_rx_event() / mt7921 mcu.c:365 call skb_linearize() on it for
-any MCU event larger than one RX buffer. Each such event leaks one
-record per page plus a busdma map (a bounce page for the 32-bit DMA mask
-of mt792x on hosts with memory above 4 GB, or an IOMMU mapping). Before
-this commit page pool allocation returned NULL in the only compiled
-configuration (PAGE_IS_LKPI_PAGE is defined nowhere), so no such skb
-existed. Fix: apply the same `_SKB_PP_RECYCLE` test in
-lkpi___skb_linearize(), ideally via one helper shared with
-linuxkpi_kfree_skb().
+POSTCR-6ae5b626bbbfa71e639cbcdea8474fc71ad8ab6b-1: pre-existing: linuxkpi_skb_copy() copies skb->len (head plus frags) from the linear buffer and then appends the frags again, so skb_linearize() of a nonlinear skb corrupts it and can overflow it
 
-No other runtime bugs found.
+Details: in sys/compat/linuxkpi/common/src/linux_skbuff.c, linuxkpi_skb_copy() does:
 
-## Comments
+    skb_put(new, skb->len);
+    memcpy(new->head, skb->data - headroom, headroom + skb->len);
+    ... skb_put_data(new, skb_frag_address(frag), frag size) for each frag
 
-- Standalone: each of the 7 builds on upstream/main without the mt76
-  commits (headers checked: `net/page_pool/helpers.h` already included by
-  linux_skbuff.c, `virt_to_head_page()` reached via dma-mapping.h ->
-  mm.h; kmem_alloc_contig_domainset()/DOMAINSET_FIXED from the added
-  vm_extern.h / domainset.h). No commit references an mt76 change.
-- 14dff05aacbe still needed: upstream sys/modules/lindebugfs/Makefile has
-  no `debugfs_create_devm_seqfile` in EXPORT_SYMS. d5cbb6229f53 and
-  c343c445e2c9 only touch lindebugfs.c; no conflict. With the patch every
-  non-static function in lindebugfs.c is exported (checked by diffing the
-  function list against EXPORT_SYMS). Also unblocks brcmfmac and other
-  mt76 chips that call it.
-- 41b3115f0963: only find/remove/get_next are guarded; idr_alloc(),
-  idr_replace(), idr_for_each() after idr_destroy() still hit a destroyed
-  mutex. Fine for the mt76 case; the subject says "lookups" but it also
-  covers idr_remove(). The unlocked mtx_initialized() check is only safe
-  without a concurrent idr_destroy(), same contract as Linux.
-- 7a33f51ee9fa: also fixes an existing leak in in-tree mt7921
-  (mt7921_mac_tx_free(), mt7921_queue_rx_skb() PKT_TYPE_TXRX_NOTIFY):
-  every TX skb freed through the stub was leaked. Worth saying in the
-  message. The NULL check is redundant (kfree_skb() handles NULL).
-- a3716ed1cecb: one global MTX_DEF and a 1024-bucket table for every pool
-  page on every alloc, get_dma_addr and free; acceptable as the stated
-  stopgap. A pool destroyed with pages still out leaves records holding
-  `ppp->dev`; mt76 drains its rings before page_pool_destroy(), so not a
-  bug today. A `_SKB_PP_RECYCLE` head that is not a pool page falls back
-  to put_page(), which equals __free_page()/page_frag_free() in LinuxKPI,
-  so the miss path is safe. Effect on mt7921: RX now gets buffers (it got
-  none before, same as mt7925). No other in-tree driver creates a page
-  pool (only mt76/mac80211.c:675).
-- f10864237827: mirrors kern_mbuf.c mbuf_jumbo_alloc() (custom allocf with
-  kmem_alloc_contig_domainset, UMA_SLAB_KERNEL). Size-aligned items cannot
-  cross a page, so rtw88's single-segment 32-bit requirement holds. Zone
-  lookup on free uses `skb->end - skb->head`, consistent with alloc
-  (`end = head + size`, `len == size` on the zone path). When the head
-  was external, both callers set `skb->head = NULL` before
-  lkpi_skb_free_head(), so `end - NULL` is computed: works (no zone ->
-  free(NULL)) but is UB pointer arithmetic; test `skb->head == NULL`
-  first. Only active with compat.linuxkpi.skb.mem_limit != 0 (rtw88 users
-  today).
-- e656e32dcec5: only mt76 reads tx_time_est in sys/contrib/dev; iwlwifi,
-  rtw88, rtw89 and athk ignore it. With no AQL in LinuxKPI, mt76 loses its
-  only per-station in-flight cap; queue depth is then bounded by the
-  hardware ring only. ni_txrate is read without the node lock (benign
-  race); when LinuxKPI never updates ni_txrate the estimate is just a
-  non-zero placeholder, which is all mt76 needs.
-- aea19cb07db6: effect on other drivers matches Linux: rtw88 (pci.c:1054,
-  usb.c:339, sdio.c:1213) stops waiting for a firmware TX report on plain
-  data frames and reports them ACKed at DMA completion; rtw89 core.c:1270
-  stops requesting a report for them; iwlwifi does not test the flag. The
-  `info == NULL` change only reaches drivers that call
-  ieee80211_tx_status_ext() without info (mt76
-  __mt76_tx_complete_skb()); net80211 now counts those as success instead
-  of failure and skips ratectl. Side effect: an EAPOL/M_TXCB frame whose
-  mt76 pktid idr_alloc() fails is now reported as success to its
-  callback.
+skb->len includes data_len, so the memcpy reads data_len bytes past the head data. The frags then land after that, at headroom + len rather than headroom + headlen. The result is len + data_len long, and the frag data is offset by garbage. The new buffer is (end - head) + data_len bytes. The puts need headroom + headlen + 2 * data_len. Whenever data_len is larger than the old tailroom, __skb_put() hits its KASSERT (INVARIANTS) or memcpy() writes past the allocation.
 
-## Checks
+How it is reached: lkpi___skb_linearize() calls skb_copy(). mt7925_mcu_rx_event() (mt7925/mcu.c:617) calls skb_linearize() on every MCU event. Since 6ae5b626 the page pool hands out RX buffers. An MCU event longer than one MT_RX_BUF_SIZE (2048) buffer becomes rx_head plus frags (mt76_add_fragment()). Its first buffer is filled to SKB_WITH_OVERHEAD(), which leaves a tailroom of only the shared-info overhead. The second fragment is then corrupted, and overflows if it is longer than that overhead. Before this series no RX buffers were posted, so the path was dead for mt76.
 
-- style(9): clang-format22 with upstream .clang-format on the added line
-  ranges of the 5 C files: only the known clang-format vs style(9)
-  divergences (`#define<tab>`, blank line in functions without locals,
-  tab-aligned struct members matching the file, vm/ include order).
-  No real deviations.
-- Non-ASCII: none in added lines.
-- GPL: no copied Linux code. idr/napi_consume/lindebugfs are trivial; the
-  page-pool side table and UMA zones are FreeBSD-native (UMA pattern from
-  kern_mbuf.c); the airtime estimate is a plain len*8/rate formula, not
-  mac80211's ieee80211_calc_expected_tx_airtime() tables; the TX status
-  condition is a FreeBSD-side test on mbuf flags (M_EAPOL, M_TXCB), not
-  mac80211 code.
-- Datasheet: n/a (LinuxKPI compat, no driver written from a spec).
-- Commit messages: 41b3115f0963 body line 1 is 74 columns (> 72).
-  Subjects 48-60 chars; 4 exceed 50 ("if possible"). Lower-case verb after
-  the prefix (`LinuxKPI: idr: allow`) differs from the SKILL.md
-  `Imperative summary` capitalisation, though bz@'s LinuxKPI 802.11
-  commits use the same lower case. No tags, none needed.
-- Tutorial: ~/myscripts/FreeBSD/docs/mt7925_wifi.md + mt7925/0001,0002,
-  0005-0009 present; the patch diffs are identical to the 7 commits, but
-  the doc still describes the single 12-commit series (old base
-  83c8ec72ac6a, github hashes, numbering 1-12) and does not mention the
-  pr/lkpi-mt7925 / pr/mt7925 split.
+Origin: the bug came in with 349b042b9005 ("LinuxKPI: skbuff: start implementing skb_copy()", 2022-04-15). The fix is to copy headroom + skb_headlen(skb) and put skb_headlen(skb) before appending the frags.
+
+I don't know how often the firmware sends an MCU event longer than about 1.7 KB.
+
+## Commit-message and comment claims
+
+- 5ede957: "On Linux idr_destroy() leaves an empty, usable idr" is verified: Linux lib/radix-tree.c says "After this function is called, the IDR is empty, and may be reused". "Cleaning a station twice" is plausible from the code: mt76_reset_device() runs mt76_wcid_cleanup() on every registered wcid (mac80211.c:894), and mt792x_remove_interface() (mt792x_core.c:192) or mt7925 sta removal (mt7925/main.c:1187) cleans the same wcid again. The second pass ends in idr_remove() and idr_get_next() through mt76_tx_status_skb_get(), which the patch now guards. The fix only covers lookups: idr_alloc() and idr_replace() after idr_destroy() still lock a destroyed mutex, while Linux allows reuse. mt76 calls mt76_wcid_init() before reusing a wcid, so this does not bite here. It fits with de87d1678ddc.
+- 4c3820d: verified. 3521cce445d4 touched only lindebugfs.c and debugfs.h, and mt76/debugfs.c:124 calls the function.
+- bf108e5: the leak is verified. LinuxKPI tx_status_ext() puts the skb on txstat->free_list (linux_80211.c, end of linuxkpi_ieee80211_tx_status_ext()), and mt7925_mac_tx_free() frees that list only through napi_consume_skb(). The TXRX_NOTIFY RX skb in mt7925_queue_rx_skb() was leaking too. The Linux behaviour ("budget only selects the NAPI cache") is verified in net/core/skbuff.c napi_consume_skb(). The NULL check is redundant (kfree_skb() already accepts NULL) but harmless.
+- 6ae5b626: verified. The old !PAGE_IS_LKPI_PAGE linuxkpi_page_pool_alloc_frag() returned NULL, so mt76_dma_rx_fill() posted nothing. The hash key matches on both sides: alloc_page()'s vm_page and virt_to_head_page() of page_address() + offset.
+- b990887: "takes milliseconds" is unverified (no measurement given). The change applies only when compat.linuxkpi.skb.mem_limit != 0 (default 0). Alloc and free pick the same zone: both use end - head, and nothing else writes skb->head or skb->end (checked in compat and contrib). The NULL head of a size-0 or EXTFRAG skb ends in uma_zfree(NULL) or free(NULL). The tunable is already fetched when the SYSINIT reads it, because klds register sysctls before their sysinits.
+- 4256a2d: "mt76 limits frames without one to 16 in flight per station" is verified (MT_MAX_NON_AQL_PKT, tx.c:323 and 473). The code comment says "mac80211 gives every frame it dequeues an airtime estimate", which overstates it. Linux sets the estimate only when tx.sta is set and the driver advertises NL80211_EXT_FEATURE_AQL (net/mac80211/tx.c:4056). The patch also stamps frames on station-less txqs. That is harmless: only mt76 reads the field, and __mt76_tx_queue_skb() never counts station-less frames.
+- 7b2a52b: "mt76 sends frames that request status outside the BA session" is verified (mt7925/mac.c:798-800: pid >= MT_PACKET_ID_FIRST sets MT_TXD3_BA_DISABLE). "As mac80211 does" is approximate. Linux requests status for data only when the socket asks for Wi-Fi status or a control-port cookie (tx.c:2944, 6531), and for most but not all mgmt frames. LinuxKPI requests it for all non-data frames plus M_EAPOL and M_TXCB, which errs on the safe side. Treating info == NULL as "no status" matches Linux, where ieee80211_tx_status_ext() returns early when status->info is NULL. M_TXCB frames always request status now, so net80211 callbacks still get the real result.
+
+## Further comments
+
+- 4256a2d: LinuxKPI has no AQL, so once every dequeued frame carries an estimate, mt76's non-AQL counter was the only per-station limit on frames in flight, and it no longer applies. Frames in flight are now bounded only by the hardware ring and the token pool. That costs latency (bufferbloat), not correctness.
+- 7b2a52b runs in the common TX path, so it affects every LinuxKPI Wi-Fi driver. net80211's AMRR, which linuxkpi_ieee80211_tx_status_ext() feeds, now gets completions only for mgmt and EAPOL frames. As a result ni_txrate (shown as isi_txmbps in `ifconfig list sta`) and the rate behind 4256a2d's estimate stop following data traffic. Only reporting is affected: no driver takes its rate from ni_txrate. For rtw88 it also stops asking firmware for a TX report on every frame, which matches Linux.
+- 6ae5b626: every RX buffer is DMA-mapped on allocation and unmapped on free, with no recycling, and every allocation, free and get_dma_addr takes one global mutex. That is acceptable for a first version. The PAGE_IS_LKPI_PAGE branch of lkpi_skb_free_extfrag() still sends recycled heads to skb_free_frag() without unmapping them, but that branch is never compiled: nothing defines PAGE_IS_LKPI_PAGE.
+
+## Rebase (2026-12-10)
+
+Rebased from 6dc19a71f70c onto ab60823017a7: range-diff all `=`. Main changes
+in the same files re-read: de87d1678ddc (idr_remove() returns NULL for an
+unallocated id) does not cover the idr commit (the panic is the lock of the
+destroyed mutex); 7a5d7dfa3f50, 382da2d53b96, b98a1046153e, f1d766ff3ff7 do
+not touch the TX status or dequeue hunks. linuxkpi, linuxkpi_wlan,
+lindebugfs build. Not run on hardware after the rebase.
 
 VERDICT: ready
 
-Resolved 2026-11-22: lkpi_skb_free_page()/lkpi_skb_free_extfrag() shared by kfree_skb and skb_linearize in the page pool commit (now db5cce1b6ad3), skb_linearize clears _SKB_PP_RECYCLE after freeing; idr message rewrapped; napi_consume_skb message names the in-tree mt7921 leak; tutorial notes the split. All 7 commits build. linearize path not hit at runtime (dtrace: 0 calls).
+Pushed 2026-12-10: #125 head 61b902cdfa51 on main bfd112291398; range-diff
+against the reviewed commits shows only the added Pull Request: trailers.

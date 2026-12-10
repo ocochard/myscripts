@@ -1,20 +1,22 @@
-From 5182efbe747dd5770c0fb43498354520aecce276 Mon Sep 17 00:00:00 2001
+From 61b902cdfa51d1d14d04d0e886135b92e5843e24 Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 12 Nov 2026 17:30:32 +0000
-Subject: [PATCH 09/11] LinuxKPI: 802.11: request TX status only when needed
+Subject: [PATCH] LinuxKPI: 802.11: request TX status only when needed
 
 mt76 sends frames that request status outside the BA session, so every
 TCP ACK went out alone; request it as mac80211 does and do not count a
 missing status as a TX error.
+
+Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/125
 ---
  sys/compat/linuxkpi/common/src/linux_80211.c | 13 +++++++++++--
  1 file changed, 11 insertions(+), 2 deletions(-)
 
 diff --git a/sys/compat/linuxkpi/common/src/linux_80211.c b/sys/compat/linuxkpi/common/src/linux_80211.c
-index a4eed95513e1..a249450cd320 100644
+index b72a1207b844..da7b0f6ba9ca 100644
 --- a/sys/compat/linuxkpi/common/src/linux_80211.c
 +++ b/sys/compat/linuxkpi/common/src/linux_80211.c
-@@ -6152,7 +6152,13 @@ lkpi_80211_txq_tx_one(struct lkpi_sta *lsta, struct mbuf *m)
+@@ -6169,7 +6169,13 @@ lkpi_80211_txq_tx_one(struct lkpi_sta *lsta, struct mbuf *m)
  	skb_set_queue_mapping(skb, ac);
  
  	info = IEEE80211_SKB_CB(skb);
@@ -29,7 +31,7 @@ index a4eed95513e1..a249450cd320 100644
  	/* Slight delay; probably only happens on scanning so fine? */
  	if (c == NULL || c == IEEE80211_CHAN_ANYC)
  		c = ic->ic_curchan;
-@@ -9240,8 +9246,11 @@ linuxkpi_ieee80211_tx_status_ext(struct ieee80211_hw *hw,
+@@ -9275,8 +9281,11 @@ linuxkpi_ieee80211_tx_status_ext(struct ieee80211_hw *hw,
  		status = 1;
  		txs.status = IEEE80211_RATECTL_TX_FAIL_UNSPECIFIED;
  	}
@@ -43,5 +45,5 @@ index a4eed95513e1..a249450cd320 100644
  		txs.flags |= IEEE80211_RATECTL_STATUS_PKTLEN;
  		if (info->status.rates[0].count > 1) {
 -- 
-2.56.0
+2.56.1
 

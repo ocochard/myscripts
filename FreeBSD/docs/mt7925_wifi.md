@@ -7,28 +7,49 @@ Patches: one per commit in [mt7925/](mt7925/), listed in
 [Commits to land, in order](#commits-to-land-in-order); the whole series as
 one diff: [mt7925_wifi_series.patch](mt7925_wifi_series.patch).
 
-**Sent for review in two parts (2026-11-21).** The 12 commits below were
-split: the 7 LinuxKPI and lindebugfs commits (1, 2, 5 to 9) form branch
-`pr/lkpi-mt7925` on FreeBSD main 6dc19a71f70c, reviewed first; the 5 mt76
-commits (3, 4, 10 to 12) wait on top of it as `pr/mt7925`. After review,
-the page pool commit also returns pool pages through `skb_linearize()`
-(it freed them with `__free_page()`, leaking the side-table record and
-the DMA mapping), and two messages were reworded. The LinuxKPI part as
-sent: [mt7925/lkpi-mt7925-review.patch](mt7925/lkpi-mt7925-review.patch).
+**Sent for review in two parts.** The 7 LinuxKPI and lindebugfs commits
+(1, 2, 5 to 9) form branch `pr/lkpi-mt7925`
+([#125](https://ron-dev.freebsd.org/FreeBSD/src/pulls/125)); the 5 mt76
+commits (3, 4, 10 to 12) sit on top of it as `pr/mt7925`
+([#138](https://ron-dev.freebsd.org/FreeBSD/src/pulls/138)). Both are on
+FreeBSD main bfd112291398 (2026-12-10). The LinuxKPI part:
+[mt7925/lkpi-mt7925-review.patch](mt7925/lkpi-mt7925-review.patch).
 
-| Commit | Subject |
+| # | Commit | Subject |
+|---|---|---|
+| 1 | cada4c7d004f | LinuxKPI: idr: allow lookups after idr_destroy() |
+| 2 | 993e2f9e727d | lindebugfs: export debugfs_create_devm_seqfile() |
+| 5 | b6f8c7b12407 | LinuxKPI: skbuff: make napi_consume_skb() free the skb |
+| 6 | 485d4f613892 | LinuxKPI: page pool: work without PAGE_IS_LKPI_PAGE |
+| 7 | a4114b4adc71 | LinuxKPI: skbuff: cache skb data allocations below mem_limit |
+| 8 | 25cfc64f8e6a | LinuxKPI: 802.11: set an airtime estimate on dequeued frames |
+| 9 | 61b902cdfa51 | LinuxKPI: 802.11: request TX status only when needed |
+| 3 | 6c6579a0f9ef | mt76: mt7925: depend on lindebugfs when debugfs is built |
+| 4 | 5d2c7b9bea75 | mt76: mt7925: do not hang kldload when hardware init fails |
+| 10 | 2d2ed0863d3b | mt76: mt7921: do not hang kldload when hardware init fails |
+| 11 | 356c09e8aec1 | mt76: remove the debugfs directory when the device goes away |
+| 12 | fff49d65e269 | mt76: mt7925: enable suspend and resume |
+
+The per-commit patches in [mt7925/](mt7925/) keep the numbers in the
+first column. Test of this series (2026-12-10, `kernel.mt7925r`: main
+ab60823017a7, the 12 commits and #115's acpi_cpu s2idle commit for key
+wake; the pushed commits differ only by their `Pull Request:` trailers and
+main's 9 newer commits, of which only 279add6eaef3 touches LinuxKPI, for
+powerpc64):
+
+| Test | Result |
 |---|---|
-| 4cb94968d89b | LinuxKPI: idr: allow lookups after idr_destroy() |
-| 7d97d1e14107 | lindebugfs: export debugfs_create_devm_seqfile() |
-| 56b268ffc1ab | LinuxKPI: skbuff: make napi_consume_skb() free the skb |
-| db5cce1b6ad3 | LinuxKPI: page pool: work without PAGE_IS_LKPI_PAGE |
-| 179c2a7bddef | LinuxKPI: skbuff: cache skb data allocations below mem_limit |
-| acff15d41e97 | LinuxKPI: 802.11: set an airtime estimate on dequeued frames |
-| 71457e598a12 | LinuxKPI: 802.11: request TX status only when needed |
+| Boot with firmware | `mt79250` and `lkpi80211_pm0` attach |
+| Boot with `/boot/firmware/mediatek/mt7925` moved aside | `hardware init failed`, `attach returned 6`, boot goes on, device stays unattached |
+| 3 more failed attaches (`devctl attach`) | LinuxKPI malloc types, UMA zones and kernel threads unchanged |
+| `zzz` with the failed device | suspends and resumes (16 min asleep) |
+| Firmware back, `devctl attach`, WPA2 | associates, 5600 MHz VHT80 |
+| iperf3 TX / RX over `wlan0` to a wired host, 10 s | 492 / 330 Mbit/s, 0 retransmits; `skbuff` zone 0 in use afterwards |
+| `zzz` with Wi-Fi associated, key wake | `wlan0` comes back without reload; TX / RX 414 / 328 Mbit/s |
 
-The per-commit patches in [mt7925/](mt7925/) and the numbering below are
-the earlier series; `pr/mt7925` still sits on the old LinuxKPI commits
-and must be rebased on the reviewed ones.
+firmware(9) keeps raw-file images cached after the first load, so the
+missing-firmware test needs a boot with the files moved aside.
+Not tested: mt7921 (no hardware).
 
 The `skb_linearize()` fix was not exercised at runtime: with dtrace on
 the running kernel, 10 scans and 300 pings made no call to
@@ -128,8 +149,20 @@ When init fails, the work returns early, nobody calls `complete()`, and
 The patch adds `mt7925_init_done()`, called on each early-return path of the
 init work, and makes `mt7925_register_device()` return `-ENXIO` when the
 device did not reach `MT76_STATE_REGISTERED`.
-mt7915, mt7921 and mt7996 have the same wait and the same bug; the patch only
-fixes mt7925.
+Before the init work ran, probe had already set up DMA (`mt7925_dma_init()`:
+rings, page pools, NAPI, and the WFDMA engine running). Probe's error label
+only frees the IRQ and the device, so a FreeBSD block in `mt7925_pci_probe()`
+first calls `mt7925e_unregister_device()`, the teardown remove uses.
+Without it, every failed attach (for example, with no firmware package)
+leaked two NAPI taskqueue threads and the rings, and left the DMA engine
+running.
+Linux instead returns 0 and leaves the device attached; remove tears it
+down later. On FreeBSD that is worse once commit 12 builds the PCI suspend
+handler: for a device whose init failed, `mt7925_pci_suspend()` waits 3 s
+for a firmware event that never comes and returns `-ETIMEDOUT`, so every
+system suspend would be aborted.
+mt7921 has the same wait and bug, fixed the same way by commit 10; mt7915
+and mt7996 register before their wait, so they cannot hang.
 
 ### 3. Firmware chunks fail to DMA-map above 4 GB
 
@@ -581,10 +614,15 @@ it calls the driver first, then starts the device, adds the interfaces back
 and runs `ieee80211_resume_all()`. iwlwifi uses it through one
 `DRIVER_MODULE()` line (`lkpi_iwlwifi_pm.c`).
 
-Commit 12 does the same for mt7925: `MT76_CONFIG_PM` now defines
-`CONFIG_PM_SLEEP` as well as `CONFIG_PM`, `mt76_core` and `mt7925` set it
-(the HIF suspend command is in `mt76_connac_mcu.c`, built into
-`mt76_core`), and the new `lkpi_mt7925_pm.c` attaches `lkpi80211_pm`. The
+Commit 12 does the same for mt7925. `mt76_core` sets `MT76_CONFIG_PM`
+(`CONFIG_PM`: the HIF suspend command is in `mt76_connac_mcu.c`, built
+into `mt76_core`). `mt7925` sets the new `MT76_CONFIG_PM_SLEEP`
+(`CONFIG_PM_SLEEP` only), and the new `lkpi_mt7925_pm.c` attaches
+`lkpi80211_pm`. `CONFIG_PM` in `mt7925` would also build its mac80211
+`.suspend` and `.resume` ops. LinuxKPI calls those with
+`compat.linuxkpi.80211.suspend_type` bit 2, and `mt7925_mcu_set_suspend_iter()`
+then dereferences `wiphy->wowlan_config`, which LinuxKPI never sets. No mt76
+header changes layout with either flag, so the modules still agree. The
 other mt76 drivers keep the default (off): they have no `lkpi80211_pm`
 child, so their handlers would run with net80211 still active.
 

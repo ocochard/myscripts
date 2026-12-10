@@ -1,19 +1,21 @@
-From 4cb94968d89b2a4d2d0a9115267761b6b3dd7fe8 Mon Sep 17 00:00:00 2001
+From cada4c7d004f938444c54e6b0881919fc786410b Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 12 Nov 2026 17:30:31 +0000
 Subject: [PATCH 1/7] LinuxKPI: idr: allow lookups after idr_destroy()
 
 On Linux idr_destroy() leaves an empty, usable idr; ours also destroys
 the lock, so mt76 cleaning a station twice panicked in idr_remove().
+
+Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/125
 ---
  sys/compat/linuxkpi/common/src/linux_idr.c | 7 +++++++
  1 file changed, 7 insertions(+)
 
 diff --git a/sys/compat/linuxkpi/common/src/linux_idr.c b/sys/compat/linuxkpi/common/src/linux_idr.c
-index 7e5f0d28867e..c8852cf7ef05 100644
+index 9494fad20f41..aa57f19421e3 100644
 --- a/sys/compat/linuxkpi/common/src/linux_idr.c
 +++ b/sys/compat/linuxkpi/common/src/linux_idr.c
-@@ -273,6 +273,9 @@ idr_remove(struct idr *idr, int id)
+@@ -291,6 +291,9 @@ idr_remove(struct idr *idr, int id)
  {
  	void *res;
  
@@ -42,16 +44,18 @@ index 7e5f0d28867e..c8852cf7ef05 100644
  	for (; id <= idr_max(idr); id++) {
  		res = idr_find_locked(idr, id);
 -- 
-2.56.0
+2.56.1
 
 
-From 7d97d1e1410793bac4515b4e61285795cbb427f0 Mon Sep 17 00:00:00 2001
+From 993e2f9e727d06f4718e4ac03f828f72d7e5c04c Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 12 Nov 2026 17:30:31 +0000
 Subject: [PATCH 2/7] lindebugfs: export debugfs_create_devm_seqfile()
 
 Added in 3521cce445d4 but missing from EXPORT_SYMS, so modules using it
 fail to load with an undefined symbol.
+
+Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/125
 ---
  sys/modules/lindebugfs/Makefile | 1 +
  1 file changed, 1 insertion(+)
@@ -69,16 +73,18 @@ index 44041011b407..34acaf875ec8 100644
  EXPORT_SYMS+=	debugfs_create_file
  EXPORT_SYMS+=	debugfs_create_file_size
 -- 
-2.56.0
+2.56.1
 
 
-From 56b268ffc1abf1a3ec6e8971287b77bc0d91c486 Mon Sep 17 00:00:00 2001
+From b6f8c7b12407212bc4be5cf86e1c8b77833b690f Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 12 Nov 2026 17:30:31 +0000
 Subject: [PATCH 3/7] LinuxKPI: skbuff: make napi_consume_skb() free the skb
 
 It was an empty stub, so every completed TX skb that mt7921 and mt7925
 free through it leaked.
+
+Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/125
 ---
  sys/compat/linuxkpi/common/include/linux/skbuff.h | 5 ++++-
  1 file changed, 4 insertions(+), 1 deletion(-)
@@ -100,10 +106,10 @@ index 77ef47064fa5..c3a4897d5b34 100644
  
  static inline struct sk_buff *
 -- 
-2.56.0
+2.56.1
 
 
-From db5cce1b6ad3136b0ce758ef82bb8a4e757ab505 Mon Sep 17 00:00:00 2001
+From 485d4f613892667f853df0cfcb58bef66c9638a1 Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 12 Nov 2026 17:30:31 +0000
 Subject: [PATCH 4/7] LinuxKPI: page pool: work without PAGE_IS_LKPI_PAGE
@@ -111,6 +117,8 @@ Subject: [PATCH 4/7] LinuxKPI: page pool: work without PAGE_IS_LKPI_PAGE
 Track pool pages and their DMA mapping in a side table until struct page
 can hold them, and return recycled skb frags and heads to the pool.
 Without it mt76 gets no RX buffers and every MCU command times out.
+
+Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/125
 ---
  sys/compat/linuxkpi/common/src/linux_skbuff.c |  56 ++++++---
  .../linuxkpi/common/src/linuxkpi_page_pool.c  | 117 +++++++++++++++++-
@@ -363,10 +371,10 @@ index 93e649faafd7..bfdad95992d4 100644
  #endif
  }
 -- 
-2.56.0
+2.56.1
 
 
-From 179c2a7bddef3c2bd8e373994420ecd8f30329d1 Mon Sep 17 00:00:00 2001
+From a4114b4adc7106e3d0a4d653638b6d12a5a4005c Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 12 Nov 2026 17:30:31 +0000
 Subject: [PATCH 5/7] LinuxKPI: skbuff: cache skb data allocations below
@@ -374,6 +382,8 @@ Subject: [PATCH 5/7] LinuxKPI: skbuff: cache skb data allocations below
 
 One contigmalloc() per skb takes milliseconds once low memory fragments
 and stalled TX; use size-aligned UMA zones for sizes up to a page.
+
+Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/125
 ---
  sys/compat/linuxkpi/common/src/linux_skbuff.c | 134 ++++++++++++++----
  1 file changed, 108 insertions(+), 26 deletions(-)
@@ -574,10 +584,10 @@ index 38a10d576e78..3b7a966f6f75 100644
  SYSUNINIT(linuxkpi_skbuff, SI_SUB_DRIVERS, SI_ORDER_SECOND, lkpi_skbuff_destroy, NULL);
  
 -- 
-2.56.0
+2.56.1
 
 
-From acff15d41e97388997730fd3622184b4a6fcee5d Mon Sep 17 00:00:00 2001
+From 25cfc64f8e6a7a0d5126bf1c75d94702bc42687e Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 12 Nov 2026 17:30:32 +0000
 Subject: [PATCH 6/7] LinuxKPI: 802.11: set an airtime estimate on dequeued
@@ -585,15 +595,17 @@ Subject: [PATCH 6/7] LinuxKPI: 802.11: set an airtime estimate on dequeued
 
 mac80211 sets tx_time_est for AQL; mt76 limits frames without one to 16
 in flight per station.
+
+Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/125
 ---
  sys/compat/linuxkpi/common/src/linux_80211.c | 29 ++++++++++++++++++++
  1 file changed, 29 insertions(+)
 
 diff --git a/sys/compat/linuxkpi/common/src/linux_80211.c b/sys/compat/linuxkpi/common/src/linux_80211.c
-index cde4b820b4dd..a4eed95513e1 100644
+index 9d60902626fc..b72a1207b844 100644
 --- a/sys/compat/linuxkpi/common/src/linux_80211.c
 +++ b/sys/compat/linuxkpi/common/src/linux_80211.c
-@@ -9079,6 +9079,33 @@ linuxkpi_ieee80211_find_sta_by_ifaddr(struct ieee80211_hw *hw,
+@@ -9114,6 +9114,33 @@ linuxkpi_ieee80211_find_sta_by_ifaddr(struct ieee80211_hw *hw,
  	return (sta);
  }
  
@@ -627,7 +639,7 @@ index cde4b820b4dd..a4eed95513e1 100644
  struct sk_buff *
  linuxkpi_ieee80211_tx_dequeue(struct ieee80211_hw *hw,
      struct ieee80211_txq *txq)
-@@ -9108,6 +9135,8 @@ linuxkpi_ieee80211_tx_dequeue(struct ieee80211_hw *hw,
+@@ -9143,6 +9170,8 @@ linuxkpi_ieee80211_tx_dequeue(struct ieee80211_hw *hw,
  	if (skb != NULL)
  		ltxq->frms_dequeued++;
  	LKPI_80211_LTXQ_UNLOCK(ltxq);
@@ -637,10 +649,10 @@ index cde4b820b4dd..a4eed95513e1 100644
  stopped:
  	return (skb);
 -- 
-2.56.0
+2.56.1
 
 
-From 71457e598a1259df5bfeae54c32dff99a393f74c Mon Sep 17 00:00:00 2001
+From 61b902cdfa51d1d14d04d0e886135b92e5843e24 Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 12 Nov 2026 17:30:32 +0000
 Subject: [PATCH 7/7] LinuxKPI: 802.11: request TX status only when needed
@@ -648,15 +660,17 @@ Subject: [PATCH 7/7] LinuxKPI: 802.11: request TX status only when needed
 mt76 sends frames that request status outside the BA session, so every
 TCP ACK went out alone; request it as mac80211 does and do not count a
 missing status as a TX error.
+
+Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/125
 ---
  sys/compat/linuxkpi/common/src/linux_80211.c | 13 +++++++++++--
  1 file changed, 11 insertions(+), 2 deletions(-)
 
 diff --git a/sys/compat/linuxkpi/common/src/linux_80211.c b/sys/compat/linuxkpi/common/src/linux_80211.c
-index a4eed95513e1..a249450cd320 100644
+index b72a1207b844..da7b0f6ba9ca 100644
 --- a/sys/compat/linuxkpi/common/src/linux_80211.c
 +++ b/sys/compat/linuxkpi/common/src/linux_80211.c
-@@ -6152,7 +6152,13 @@ lkpi_80211_txq_tx_one(struct lkpi_sta *lsta, struct mbuf *m)
+@@ -6169,7 +6169,13 @@ lkpi_80211_txq_tx_one(struct lkpi_sta *lsta, struct mbuf *m)
  	skb_set_queue_mapping(skb, ac);
  
  	info = IEEE80211_SKB_CB(skb);
@@ -671,7 +685,7 @@ index a4eed95513e1..a249450cd320 100644
  	/* Slight delay; probably only happens on scanning so fine? */
  	if (c == NULL || c == IEEE80211_CHAN_ANYC)
  		c = ic->ic_curchan;
-@@ -9240,8 +9246,11 @@ linuxkpi_ieee80211_tx_status_ext(struct ieee80211_hw *hw,
+@@ -9275,8 +9281,11 @@ linuxkpi_ieee80211_tx_status_ext(struct ieee80211_hw *hw,
  		status = 1;
  		txs.status = IEEE80211_RATECTL_TX_FAIL_UNSPECIFIED;
  	}
@@ -685,5 +699,5 @@ index a4eed95513e1..a249450cd320 100644
  		txs.flags |= IEEE80211_RATECTL_STATUS_PKTLEN;
  		if (info->status.rates[0].count > 1) {
 -- 
-2.56.0
+2.56.1
 

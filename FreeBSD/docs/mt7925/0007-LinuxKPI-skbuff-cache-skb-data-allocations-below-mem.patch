@@ -1,17 +1,18 @@
-From 8d66c6f3178b8867f8e31a396ab58b9b5d4a71ae Mon Sep 17 00:00:00 2001
+From a4114b4adc7106e3d0a4d653638b6d12a5a4005c Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 12 Nov 2026 17:30:31 +0000
-Subject: [PATCH 07/11] LinuxKPI: skbuff: cache skb data allocations below
- mem_limit
+Subject: [PATCH] LinuxKPI: skbuff: cache skb data allocations below mem_limit
 
 One contigmalloc() per skb takes milliseconds once low memory fragments
 and stalled TX; use size-aligned UMA zones for sizes up to a page.
+
+Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/125
 ---
  sys/compat/linuxkpi/common/src/linux_skbuff.c | 134 ++++++++++++++----
  1 file changed, 108 insertions(+), 26 deletions(-)
 
 diff --git a/sys/compat/linuxkpi/common/src/linux_skbuff.c b/sys/compat/linuxkpi/common/src/linux_skbuff.c
-index c1d0fb41d866..3b806f17ef82 100644
+index 38a10d576e78..3b7a966f6f75 100644
 --- a/sys/compat/linuxkpi/common/src/linux_skbuff.c
 +++ b/sys/compat/linuxkpi/common/src/linux_skbuff.c
 @@ -38,10 +38,14 @@
@@ -127,9 +128,9 @@ index c1d0fb41d866..3b806f17ef82 100644
  	} else
  #endif
  	p = __kmalloc(len, linux_check_m_flags(gfp) | M_ZERO);
-@@ -272,12 +328,7 @@ lkpi___skb_linearize(struct sk_buff *skb)
- 		skb->_flags &= ~_SKB_FLAGS_SKBEXTFRAG;
- 	}
+@@ -300,12 +356,7 @@ lkpi___skb_linearize(struct sk_buff *skb)
+ 	/* The head and data from skb_copy() are not pool pages. */
+ 	skb->_flags &= ~_SKB_PP_RECYCLE;
  
 -#ifdef	SKB_DMA32_MALLOC
 -	if (__predict_false(linuxkpi_skb_memlimit != 0))
@@ -141,9 +142,9 @@ index c1d0fb41d866..3b806f17ef82 100644
  
  	skb->head = new->head;
  	skb->data = new->data;
-@@ -377,12 +428,7 @@ linuxkpi_kfree_skb(struct sk_buff *skb)
- 		skb->head = NULL;
- 	}
+@@ -387,12 +438,7 @@ linuxkpi_kfree_skb(struct sk_buff *skb)
+ 	if ((skb->_flags & _SKB_FLAGS_SKBEXTFRAG) != 0)
+ 		lkpi_skb_free_extfrag(skb);
  
 -#ifdef	SKB_DMA32_MALLOC
 -	if (__predict_false(linuxkpi_skb_memlimit != 0))
@@ -155,7 +156,7 @@ index c1d0fb41d866..3b806f17ef82 100644
  	uma_zfree(skbzone, skb);
  }
  
-@@ -393,6 +439,38 @@ lkpi_skbuff_init(void *arg __unused)
+@@ -403,6 +449,38 @@ lkpi_skbuff_init(void *arg __unused)
  	    sizeof(struct sk_buff) + sizeof(struct skb_shared_info),
  	    NULL, NULL, NULL, NULL, UMA_ALIGN_PTR, 0);
  	/* Do we need to apply limits? */
@@ -194,7 +195,7 @@ index c1d0fb41d866..3b806f17ef82 100644
  }
  SYSINIT(linuxkpi_skbuff, SI_SUB_DRIVERS, SI_ORDER_FIRST, lkpi_skbuff_init, NULL);
  
-@@ -400,6 +478,10 @@ static void
+@@ -410,6 +488,10 @@ static void
  lkpi_skbuff_destroy(void *arg __unused)
  {
  	uma_zdestroy(skbzone);
@@ -206,5 +207,5 @@ index c1d0fb41d866..3b806f17ef82 100644
  SYSUNINIT(linuxkpi_skbuff, SI_SUB_DRIVERS, SI_ORDER_SECOND, lkpi_skbuff_destroy, NULL);
  
 -- 
-2.56.0
+2.56.1
 

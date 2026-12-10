@@ -1,9 +1,12 @@
-From 682cda87117a5c103b867457c393b531e94c9d92 Mon Sep 17 00:00:00 2001
+From b6f8c7b12407212bc4be5cf86e1c8b77833b690f Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 12 Nov 2026 17:30:31 +0000
-Subject: [PATCH 05/11] LinuxKPI: skbuff: make napi_consume_skb() free the skb
+Subject: [PATCH] LinuxKPI: skbuff: make napi_consume_skb() free the skb
 
-It was an empty stub; mt7925 frees every completed TX skb through it.
+It was an empty stub, so every completed TX skb that mt7921 and mt7925
+free through it leaked.
+
+Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/125
 ---
  sys/compat/linuxkpi/common/include/linux/skbuff.h | 5 ++++-
  1 file changed, 4 insertions(+), 1 deletion(-)
@@ -25,5 +28,5 @@ index 77ef47064fa5..c3a4897d5b34 100644
  
  static inline struct sk_buff *
 -- 
-2.56.0
+2.56.1
 

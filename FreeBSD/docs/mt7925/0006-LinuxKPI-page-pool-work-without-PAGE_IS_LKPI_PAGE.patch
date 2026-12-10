@@ -1,51 +1,110 @@
-From 740c0eae540f0189ff0941a76a51712296ca02a1 Mon Sep 17 00:00:00 2001
+From 485d4f613892667f853df0cfcb58bef66c9638a1 Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 12 Nov 2026 17:30:31 +0000
-Subject: [PATCH 06/11] LinuxKPI: page pool: work without PAGE_IS_LKPI_PAGE
+Subject: [PATCH] LinuxKPI: page pool: work without PAGE_IS_LKPI_PAGE
 
 Track pool pages and their DMA mapping in a side table until struct page
 can hold them, and return recycled skb frags and heads to the pool.
 Without it mt76 gets no RX buffers and every MCU command times out.
+
+Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/125
 ---
- sys/compat/linuxkpi/common/src/linux_skbuff.c |  14 ++-
+ sys/compat/linuxkpi/common/src/linux_skbuff.c |  56 ++++++---
  .../linuxkpi/common/src/linuxkpi_page_pool.c  | 117 +++++++++++++++++-
- 2 files changed, 122 insertions(+), 9 deletions(-)
+ 2 files changed, 148 insertions(+), 25 deletions(-)
 
 diff --git a/sys/compat/linuxkpi/common/src/linux_skbuff.c b/sys/compat/linuxkpi/common/src/linux_skbuff.c
-index 6908101f25af..c1d0fb41d866 100644
+index 6908101f25af..38a10d576e78 100644
 --- a/sys/compat/linuxkpi/common/src/linux_skbuff.c
 +++ b/sys/compat/linuxkpi/common/src/linux_skbuff.c
-@@ -351,11 +351,13 @@ linuxkpi_kfree_skb(struct sk_buff *skb)
+@@ -232,6 +232,36 @@ linuxkpi_skb_copy(const struct sk_buff *skb, gfp_t gfp)
+ 	return (new);
+ }
+ 
++/* Free a frag page, back to its page pool for a recycled skb. */
++static void
++lkpi_skb_free_page(struct sk_buff *skb, struct page *p)
++{
++	if ((skb->_flags & _SKB_PP_RECYCLE) != 0)
++#ifdef PAGE_IS_LKPI_PAGE
++		page_pool_put_full_page(p->pp, p, false);
++#else
++		page_pool_put_full_page(NULL, p, false);
++#endif
++	else
++		__free_page(p);
++}
++
++/* Free an external head, back to its page pool for a recycled skb. */
++static void
++lkpi_skb_free_extfrag(struct sk_buff *skb)
++{
++	void *p;
++
++	p = skb->head;
++#ifndef PAGE_IS_LKPI_PAGE
++	if ((skb->_flags & _SKB_PP_RECYCLE) != 0)
++		page_pool_put_full_page(NULL, virt_to_head_page(p), false);
++	else
++#endif
++		skb_free_frag(p);
++	skb->head = NULL;
++}
++
+ int
+ lkpi___skb_linearize(struct sk_buff *skb)
+ {
+@@ -258,19 +288,17 @@ lkpi___skb_linearize(struct sk_buff *skb)
+ 			shinfo->frags[fragno].size = 0;
+ 			shinfo->frags[fragno].offset = 0;
+ 			shinfo->frags[fragno].page = NULL;
+-			__free_page(p);
++			lkpi_skb_free_page(skb, p);
+ 			count++;
+ 		}
+ 	}
+ 
+ 	if ((skb->_flags & _SKB_FLAGS_SKBEXTFRAG) != 0) {
+-		void *p;
+-
+-		p = skb->head;
+-		skb_free_frag(p);
+-		skb->head = NULL;
++		lkpi_skb_free_extfrag(skb);
+ 		skb->_flags &= ~_SKB_FLAGS_SKBEXTFRAG;
+ 	}
++	/* The head and data from skb_copy() are not pool pages. */
++	skb->_flags &= ~_SKB_PP_RECYCLE;
+ 
+ #ifdef	SKB_DMA32_MALLOC
+ 	if (__predict_false(linuxkpi_skb_memlimit != 0))
+@@ -351,23 +379,13 @@ linuxkpi_kfree_skb(struct sk_buff *skb)
  			shinfo->frags[fragno].size = 0;
  			shinfo->frags[fragno].offset = 0;
  			shinfo->frags[fragno].page = NULL;
 -#ifdef PAGE_IS_LKPI_PAGE
- 			if ((skb->_flags & _SKB_PP_RECYCLE) != 0)
-+#ifdef PAGE_IS_LKPI_PAGE
- 				page_pool_put_full_page(p->pp, p, false);
+-			if ((skb->_flags & _SKB_PP_RECYCLE) != 0)
+-				page_pool_put_full_page(p->pp, p, false);
 -			else
-+#else
-+				page_pool_put_full_page(NULL, p, false);
- #endif
-+			else
- 				__free_page(p);
+-#endif
+-				__free_page(p);
++			lkpi_skb_free_page(skb, p);
  			count++;
  		}
-@@ -365,7 +367,13 @@ linuxkpi_kfree_skb(struct sk_buff *skb)
- 		void *p;
- 
- 		p = skb->head;
--		skb_free_frag(p);
-+#ifndef PAGE_IS_LKPI_PAGE
-+		if ((skb->_flags & _SKB_PP_RECYCLE) != 0)
-+			page_pool_put_full_page(NULL, virt_to_head_page(p),
-+			    false);
-+		else
-+#endif
-+			skb_free_frag(p);
- 		skb->head = NULL;
  	}
  
+-	if ((skb->_flags & _SKB_FLAGS_SKBEXTFRAG) != 0) {
+-		void *p;
+-
+-		p = skb->head;
+-		skb_free_frag(p);
+-		skb->head = NULL;
+-	}
++	if ((skb->_flags & _SKB_FLAGS_SKBEXTFRAG) != 0)
++		lkpi_skb_free_extfrag(skb);
+ 
+ #ifdef	SKB_DMA32_MALLOC
+ 	if (__predict_false(linuxkpi_skb_memlimit != 0))
 diff --git a/sys/compat/linuxkpi/common/src/linuxkpi_page_pool.c b/sys/compat/linuxkpi/common/src/linuxkpi_page_pool.c
 index 93e649faafd7..bfdad95992d4 100644
 --- a/sys/compat/linuxkpi/common/src/linuxkpi_page_pool.c
@@ -201,5 +260,5 @@ index 93e649faafd7..bfdad95992d4 100644
  #endif
  }
 -- 
-2.56.0
+2.56.1
 

@@ -1,8 +1,7 @@
-From c2a848cc904e7de230bbcce8631e8cd04c321057 Mon Sep 17 00:00:00 2001
+From 356c09e8aec1cb89e37f47b53bcfb6acefe8e0da Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 12 Nov 2026 22:29:47 +0000
-Subject: [PATCH 11/11] mt76: remove the debugfs directory when the device goes
- away
+Subject: [PATCH] mt76: remove the debugfs directory when the device goes away
 
 On Linux it goes with the wiphy debugfs directory; LinuxKPI has none, so
 it stayed after kldunload and reading it after a reload panicked.
@@ -69,5 +68,5 @@ index ca26a4e43b92..4aefddc293fa 100644
  	spinlock_t tx_lock;
  	struct list_head tx_list;
 -- 
-2.56.0
+2.56.1
 

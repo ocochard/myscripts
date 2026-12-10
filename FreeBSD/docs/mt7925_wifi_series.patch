@@ -15,10 +15,10 @@ index 77ef47064fa5..c3a4897d5b34 100644
  
  static inline struct sk_buff *
 diff --git sys/compat/linuxkpi/common/src/linux_80211.c sys/compat/linuxkpi/common/src/linux_80211.c
-index cde4b820b4dd..a249450cd320 100644
+index 9d60902626fc..da7b0f6ba9ca 100644
 --- sys/compat/linuxkpi/common/src/linux_80211.c
 +++ sys/compat/linuxkpi/common/src/linux_80211.c
-@@ -6152,7 +6152,13 @@ lkpi_80211_txq_tx_one(struct lkpi_sta *lsta, struct mbuf *m)
+@@ -6169,7 +6169,13 @@ lkpi_80211_txq_tx_one(struct lkpi_sta *lsta, struct mbuf *m)
  	skb_set_queue_mapping(skb, ac);
  
  	info = IEEE80211_SKB_CB(skb);
@@ -33,7 +33,7 @@ index cde4b820b4dd..a249450cd320 100644
  	/* Slight delay; probably only happens on scanning so fine? */
  	if (c == NULL || c == IEEE80211_CHAN_ANYC)
  		c = ic->ic_curchan;
-@@ -9079,6 +9085,33 @@ linuxkpi_ieee80211_find_sta_by_ifaddr(struct ieee80211_hw *hw,
+@@ -9114,6 +9120,33 @@ linuxkpi_ieee80211_find_sta_by_ifaddr(struct ieee80211_hw *hw,
  	return (sta);
  }
  
@@ -67,7 +67,7 @@ index cde4b820b4dd..a249450cd320 100644
  struct sk_buff *
  linuxkpi_ieee80211_tx_dequeue(struct ieee80211_hw *hw,
      struct ieee80211_txq *txq)
-@@ -9108,6 +9141,8 @@ linuxkpi_ieee80211_tx_dequeue(struct ieee80211_hw *hw,
+@@ -9143,6 +9176,8 @@ linuxkpi_ieee80211_tx_dequeue(struct ieee80211_hw *hw,
  	if (skb != NULL)
  		ltxq->frms_dequeued++;
  	LKPI_80211_LTXQ_UNLOCK(ltxq);
@@ -76,7 +76,7 @@ index cde4b820b4dd..a249450cd320 100644
  
  stopped:
  	return (skb);
-@@ -9211,8 +9246,11 @@ linuxkpi_ieee80211_tx_status_ext(struct ieee80211_hw *hw,
+@@ -9246,8 +9281,11 @@ linuxkpi_ieee80211_tx_status_ext(struct ieee80211_hw *hw,
  		status = 1;
  		txs.status = IEEE80211_RATECTL_TX_FAIL_UNSPECIFIED;
  	}
@@ -90,10 +90,10 @@ index cde4b820b4dd..a249450cd320 100644
  		txs.flags |= IEEE80211_RATECTL_STATUS_PKTLEN;
  		if (info->status.rates[0].count > 1) {
 diff --git sys/compat/linuxkpi/common/src/linux_idr.c sys/compat/linuxkpi/common/src/linux_idr.c
-index 7e5f0d28867e..c8852cf7ef05 100644
+index 9494fad20f41..aa57f19421e3 100644
 --- sys/compat/linuxkpi/common/src/linux_idr.c
 +++ sys/compat/linuxkpi/common/src/linux_idr.c
-@@ -273,6 +273,9 @@ idr_remove(struct idr *idr, int id)
+@@ -291,6 +291,9 @@ idr_remove(struct idr *idr, int id)
  {
  	void *res;
  
@@ -122,7 +122,7 @@ index 7e5f0d28867e..c8852cf7ef05 100644
  	for (; id <= idr_max(idr); id++) {
  		res = idr_find_locked(idr, id);
 diff --git sys/compat/linuxkpi/common/src/linux_skbuff.c sys/compat/linuxkpi/common/src/linux_skbuff.c
-index 6908101f25af..3b806f17ef82 100644
+index 6908101f25af..3b7a966f6f75 100644
 --- sys/compat/linuxkpi/common/src/linux_skbuff.c
 +++ sys/compat/linuxkpi/common/src/linux_skbuff.c
 @@ -38,10 +38,14 @@
@@ -238,9 +238,64 @@ index 6908101f25af..3b806f17ef82 100644
  	} else
  #endif
  	p = __kmalloc(len, linux_check_m_flags(gfp) | M_ZERO);
-@@ -272,12 +328,7 @@ lkpi___skb_linearize(struct sk_buff *skb)
+@@ -232,6 +288,36 @@ linuxkpi_skb_copy(const struct sk_buff *skb, gfp_t gfp)
+ 	return (new);
+ }
+ 
++/* Free a frag page, back to its page pool for a recycled skb. */
++static void
++lkpi_skb_free_page(struct sk_buff *skb, struct page *p)
++{
++	if ((skb->_flags & _SKB_PP_RECYCLE) != 0)
++#ifdef PAGE_IS_LKPI_PAGE
++		page_pool_put_full_page(p->pp, p, false);
++#else
++		page_pool_put_full_page(NULL, p, false);
++#endif
++	else
++		__free_page(p);
++}
++
++/* Free an external head, back to its page pool for a recycled skb. */
++static void
++lkpi_skb_free_extfrag(struct sk_buff *skb)
++{
++	void *p;
++
++	p = skb->head;
++#ifndef PAGE_IS_LKPI_PAGE
++	if ((skb->_flags & _SKB_PP_RECYCLE) != 0)
++		page_pool_put_full_page(NULL, virt_to_head_page(p), false);
++	else
++#endif
++		skb_free_frag(p);
++	skb->head = NULL;
++}
++
+ int
+ lkpi___skb_linearize(struct sk_buff *skb)
+ {
+@@ -258,26 +344,19 @@ lkpi___skb_linearize(struct sk_buff *skb)
+ 			shinfo->frags[fragno].size = 0;
+ 			shinfo->frags[fragno].offset = 0;
+ 			shinfo->frags[fragno].page = NULL;
+-			__free_page(p);
++			lkpi_skb_free_page(skb, p);
+ 			count++;
+ 		}
+ 	}
+ 
+ 	if ((skb->_flags & _SKB_FLAGS_SKBEXTFRAG) != 0) {
+-		void *p;
+-
+-		p = skb->head;
+-		skb_free_frag(p);
+-		skb->head = NULL;
++		lkpi_skb_free_extfrag(skb);
  		skb->_flags &= ~_SKB_FLAGS_SKBEXTFRAG;
  	}
++	/* The head and data from skb_copy() are not pool pages. */
++	skb->_flags &= ~_SKB_PP_RECYCLE;
  
 -#ifdef	SKB_DMA32_MALLOC
 -	if (__predict_false(linuxkpi_skb_memlimit != 0))
@@ -252,37 +307,31 @@ index 6908101f25af..3b806f17ef82 100644
  
  	skb->head = new->head;
  	skb->data = new->data;
-@@ -351,11 +402,13 @@ linuxkpi_kfree_skb(struct sk_buff *skb)
+@@ -351,30 +430,15 @@ linuxkpi_kfree_skb(struct sk_buff *skb)
  			shinfo->frags[fragno].size = 0;
  			shinfo->frags[fragno].offset = 0;
  			shinfo->frags[fragno].page = NULL;
 -#ifdef PAGE_IS_LKPI_PAGE
- 			if ((skb->_flags & _SKB_PP_RECYCLE) != 0)
-+#ifdef PAGE_IS_LKPI_PAGE
- 				page_pool_put_full_page(p->pp, p, false);
+-			if ((skb->_flags & _SKB_PP_RECYCLE) != 0)
+-				page_pool_put_full_page(p->pp, p, false);
 -			else
-+#else
-+				page_pool_put_full_page(NULL, p, false);
- #endif
-+			else
- 				__free_page(p);
+-#endif
+-				__free_page(p);
++			lkpi_skb_free_page(skb, p);
  			count++;
  		}
-@@ -365,16 +418,17 @@ linuxkpi_kfree_skb(struct sk_buff *skb)
- 		void *p;
- 
- 		p = skb->head;
--		skb_free_frag(p);
-+#ifndef PAGE_IS_LKPI_PAGE
-+		if ((skb->_flags & _SKB_PP_RECYCLE) != 0)
-+			page_pool_put_full_page(NULL, virt_to_head_page(p),
-+			    false);
-+		else
-+#endif
-+			skb_free_frag(p);
- 		skb->head = NULL;
  	}
  
+-	if ((skb->_flags & _SKB_FLAGS_SKBEXTFRAG) != 0) {
+-		void *p;
++	if ((skb->_flags & _SKB_FLAGS_SKBEXTFRAG) != 0)
++		lkpi_skb_free_extfrag(skb);
+ 
+-		p = skb->head;
+-		skb_free_frag(p);
+-		skb->head = NULL;
+-	}
+-
 -#ifdef	SKB_DMA32_MALLOC
 -	if (__predict_false(linuxkpi_skb_memlimit != 0))
 -		free(skb->head, M_LKPISKB);
@@ -293,7 +342,7 @@ index 6908101f25af..3b806f17ef82 100644
  	uma_zfree(skbzone, skb);
  }
  
-@@ -385,6 +439,38 @@ lkpi_skbuff_init(void *arg __unused)
+@@ -385,6 +449,38 @@ lkpi_skbuff_init(void *arg __unused)
  	    sizeof(struct sk_buff) + sizeof(struct skb_shared_info),
  	    NULL, NULL, NULL, NULL, UMA_ALIGN_PTR, 0);
  	/* Do we need to apply limits? */
@@ -332,7 +381,7 @@ index 6908101f25af..3b806f17ef82 100644
  }
  SYSINIT(linuxkpi_skbuff, SI_SUB_DRIVERS, SI_ORDER_FIRST, lkpi_skbuff_init, NULL);
  
-@@ -392,6 +478,10 @@ static void
+@@ -392,6 +488,10 @@ static void
  lkpi_skbuff_destroy(void *arg __unused)
  {
  	uma_zdestroy(skbzone);
@@ -604,6 +653,22 @@ index ece84a826ea4..44f79593fd16 100644
  #endif
  
  	return 0;
+diff --git sys/contrib/dev/mediatek/mt76/mt7921/pci.c sys/contrib/dev/mediatek/mt76/mt7921/pci.c
+index 901a10986e58..4cc318382bee 100644
+--- sys/contrib/dev/mediatek/mt76/mt7921/pci.c
++++ sys/contrib/dev/mediatek/mt76/mt7921/pci.c
+@@ -395,6 +395,11 @@ static int mt7921_pci_probe(struct pci_dev *pdev,
+ 		goto err_free_irq;
+ 
+ 	ret = mt7921_register_device(dev);
++#if defined(__FreeBSD__)
++	/* Probe fails after mt7921_dma_init(): tear down as remove does. */
++	if (ret)
++		mt7921e_unregister_device(dev);
++#endif
+ 	if (ret)
+ 		goto err_free_irq;
+ 
 diff --git sys/contrib/dev/mediatek/mt76/mt7925/debugfs.c sys/contrib/dev/mediatek/mt76/mt7925/debugfs.c
 index e2498659c884..086a9ca5b2e9 100644
 --- sys/contrib/dev/mediatek/mt76/mt7925/debugfs.c
@@ -695,6 +760,22 @@ index 000000000000..7e3ae081741c
 +/* Suspend and resume net80211 around the PCI suspend and resume. */
 +extern driver_t lkpi_80211_pm_driver;
 +DRIVER_MODULE(lkpi80211_pm, mt7925, lkpi_80211_pm_driver, 0, 0);
+diff --git sys/contrib/dev/mediatek/mt76/mt7925/pci.c sys/contrib/dev/mediatek/mt76/mt7925/pci.c
+index 5831892dd1d4..c88eae3d0389 100644
+--- sys/contrib/dev/mediatek/mt76/mt7925/pci.c
++++ sys/contrib/dev/mediatek/mt76/mt7925/pci.c
+@@ -423,6 +423,11 @@ static int mt7925_pci_probe(struct pci_dev *pdev,
+ 		goto err_free_irq;
+ 
+ 	ret = mt7925_register_device(dev);
++#if defined(__FreeBSD__)
++	/* Probe fails after mt7925_dma_init(): tear down as remove does. */
++	if (ret)
++		mt7925e_unregister_device(dev);
++#endif
+ 	if (ret)
+ 		goto err_free_irq;
+ 
 diff --git sys/modules/lindebugfs/Makefile sys/modules/lindebugfs/Makefile
 index 44041011b407..34acaf875ec8 100644
 --- sys/modules/lindebugfs/Makefile
@@ -708,44 +789,57 @@ index 44041011b407..34acaf875ec8 100644
  EXPORT_SYMS+=	debugfs_create_file
  EXPORT_SYMS+=	debugfs_create_file_size
 diff --git sys/modules/mt76/Makefile.inc sys/modules/mt76/Makefile.inc
-index 27151f99087a..491cc185c9fe 100644
+index 27151f99087a..9845ed14fdd0 100644
 --- sys/modules/mt76/Makefile.inc
 +++ sys/modules/mt76/Makefile.inc
-@@ -25,6 +25,7 @@ CFLAGS+=	-DCONFIG_ARCH_DMA_ADDR_T_64BIT
+@@ -14,6 +14,7 @@ MT76_USB=		0
+ # General options for common code so drivers can check.
+ MT76_ACPI?=		0
+ MT76_CONFIG_PM?=	0
++MT76_CONFIG_PM_SLEEP?=	0
+ MT76_SOC_WED?=		0
  
- .if defined(MT76_CONFIG_PM) && ${MT76_CONFIG_PM} > 0
+ # Other
+@@ -27,6 +28,10 @@ CFLAGS+=	-DCONFIG_ARCH_DMA_ADDR_T_64BIT
  CFLAGS+=	-DCONFIG_PM
-+CFLAGS+=	-DCONFIG_PM_SLEEP
  .endif
  
++.if defined(MT76_CONFIG_PM_SLEEP) && ${MT76_CONFIG_PM_SLEEP} > 0
++CFLAGS+=	-DCONFIG_PM_SLEEP
++.endif
++
  .if defined(MT76_SOC_WED) && ${MT76_SOC_WED} > 0
+ CFLAGS+=	-DCONFIG_NET_MEDIATEK_SOC_WED
+ .endif
 diff --git sys/modules/mt76/core/Makefile sys/modules/mt76/core/Makefile
-index 81b30b554ee5..fa66fc7e436f 100644
+index 81b30b554ee5..d51dab30b316 100644
 --- sys/modules/mt76/core/Makefile
 +++ sys/modules/mt76/core/Makefile
 @@ -1,4 +1,6 @@
  MT76_DRIVER_NAME=	mt76_core
-+# Suspend and resume (dev_pm_ops) through LinuxKPI.
++# HIF suspend command for the PCI suspend of mt7925.
 +MT76_CONFIG_PM=		1
  
  .include <kmod.opts.mk>
  
 diff --git sys/modules/mt76/mt7925/Makefile sys/modules/mt76/mt7925/Makefile
-index 047dc9157bf8..fe349ea7b959 100644
+index 047dc9157bf8..45fdd7e6a754 100644
 --- sys/modules/mt76/mt7925/Makefile
 +++ sys/modules/mt76/mt7925/Makefile
-@@ -1,4 +1,6 @@
+@@ -1,4 +1,8 @@
  MT76_DRIVER_NAME=	mt7925
-+# Suspend and resume (dev_pm_ops) through LinuxKPI.
-+MT76_CONFIG_PM=		1
++# PCI suspend and resume (dev_pm_ops) only: CONFIG_PM would also build the
++# mac80211 suspend ops, which read wiphy->wowlan_config that LinuxKPI never
++# sets.
++MT76_CONFIG_PM_SLEEP=	1
  
  .include <kmod.opts.mk>
  
-@@ -16,6 +18,9 @@ SRCS+=	init.c main.c mac.c mcu.c regd.c
+@@ -16,6 +20,9 @@ SRCS+=	init.c main.c mac.c mcu.c regd.c
  .if defined(MT76_PCI) && ${MT76_PCI} > 0 && ${KERN_OPTS:MDEV_PCI} && \
      defined(MT7925_PCI) && ${MT7925_PCI} > 0
  SRCS+=	pci.c pci_mac.c pci_mcu.c
-+.if defined(MT76_CONFIG_PM) && ${MT76_CONFIG_PM} > 0
++.if defined(MT76_CONFIG_PM_SLEEP) && ${MT76_CONFIG_PM_SLEEP} > 0
 +SRCS+=	lkpi_mt7925_pm.c
 +.endif
  .endif

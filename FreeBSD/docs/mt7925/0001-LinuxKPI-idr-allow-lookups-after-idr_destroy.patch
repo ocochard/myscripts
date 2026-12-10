@@ -1,19 +1,21 @@
-From ba0f6fb2ba5e330962548b69bc8e8faa1f451066 Mon Sep 17 00:00:00 2001
+From cada4c7d004f938444c54e6b0881919fc786410b Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 12 Nov 2026 17:30:31 +0000
-Subject: [PATCH 01/11] LinuxKPI: idr: allow lookups after idr_destroy()
+Subject: [PATCH] LinuxKPI: idr: allow lookups after idr_destroy()
 
-On Linux idr_destroy() leaves an empty, usable idr; ours also destroys the
-lock, so mt76 cleaning a station twice panicked in idr_remove().
+On Linux idr_destroy() leaves an empty, usable idr; ours also destroys
+the lock, so mt76 cleaning a station twice panicked in idr_remove().
+
+Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/125
 ---
  sys/compat/linuxkpi/common/src/linux_idr.c | 7 +++++++
  1 file changed, 7 insertions(+)
 
 diff --git a/sys/compat/linuxkpi/common/src/linux_idr.c b/sys/compat/linuxkpi/common/src/linux_idr.c
-index 7e5f0d28867e..c8852cf7ef05 100644
+index 9494fad20f41..aa57f19421e3 100644
 --- a/sys/compat/linuxkpi/common/src/linux_idr.c
 +++ b/sys/compat/linuxkpi/common/src/linux_idr.c
-@@ -273,6 +273,9 @@ idr_remove(struct idr *idr, int id)
+@@ -291,6 +291,9 @@ idr_remove(struct idr *idr, int id)
  {
  	void *res;
  
@@ -42,5 +44,5 @@ index 7e5f0d28867e..c8852cf7ef05 100644
  	for (; id <= idr_max(idr); id++) {
  		res = idr_find_locked(idr, id);
 -- 
-2.56.0
+2.56.1
 
