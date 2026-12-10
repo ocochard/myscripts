@@ -16,7 +16,7 @@ Linux comparison: Ubuntu with Linux 7.0.0-43 on the same laptop, same day (`lspc
 | GPU, display, Vulkan, video decode/encode | 1002:1586 Radeon 8060S | `amdgpu` from the official `graphics/drm-latest-kmod` package + `gpu-firmware-amd-kmod`, Mesa (see [GPU features](#gpu-features)) |
 | HDMI/DP audio | 1002:1640 | `hdac0`, 4 `pcm` outputs |
 | Headphone jack | 1022:15e3 + Realtek ALC245 codec | `hdac1`, `pcm5` (headphones) |
-| Built-in microphones | 2 digital microphones on the Audio Coprocessor (1022:15e2) | not in FreeBSD yet: `snd_acp` from branch [`olivier-acp`](https://github.com/ocochard/freebsd-src/compare/main...olivier-acp), `pcm6` record (see below) |
+| Built-in microphones | 2 digital microphones on the Audio Coprocessor (1022:15e2) | not in FreeBSD yet: `snd_acp` from [#124](https://ron-dev.freebsd.org/FreeBSD/src/pulls/124), `pcm6` record (see below) |
 | Internal speakers | `pcm4` (ALC245) + 4 Cirrus Logic CS35L54 amplifiers (CSC3554) | not in FreeBSD yet: `snd_cs35l54` from branch [`olivier-cs35l54`](https://github.com/ocochard/freebsd-src/compare/main...olivier-cs35l54) + firmware port (see below) |
 | Wi-Fi | MediaTek MT7925 (14c3:7925) | not in FreeBSD yet: `if_mt7925` from branch [`olivier-mt7925`](https://github.com/ocochard/freebsd-src/compare/main...olivier-mt7925) + `wifi-firmware-mt76-kmod-mt7925`; TX 474-509, RX 289-314 Mbit/s, survives suspend-to-idle (see below) |
 | Built-in camera | OmniVision OV05C behind the ISP 4.1 | not in FreeBSD yet: `amdisp` from drm-kmod branch [`amdisp`](https://github.com/ocochard/drm-kmod/compare/master...amdisp) ([drm-kmod #538](https://github.com/freebsd/drm-kmod/pull/538)) + the August 2025 ISP firmware; `/dev/video0`, 30 fps (see below) |
@@ -212,16 +212,15 @@ DSP for the internal digital microphones (DMIC) and audio offload.
 The built-in microphones are on the ACP's PDM (pulse density modulation) interface, not on the HDA codec:
 the ALC245 has no internal microphone pin (its only microphone pin, nid 25, is the headset jack).
 Impact with stock FreeBSD: no built-in microphone; the headset jack microphone goes through the ALC245 codec (`pcm4` record, not tested).
-Driver: `snd_acp`, branch [`olivier-acp`](https://github.com/ocochard/freebsd-src/compare/main...olivier-acp) (commits 6ba38c3ca4a6, e4c888c47347, eac669d546ee; all three in `zbook`):
-a capture-only `pcm(4)` driver for ACP 7.x (rev 0x70-0x72). Tested 2026-11-16 on this laptop: `pcm6`, stereo 32-bit 48 kHz,
-quiet room -36 to -41 dBFS, clapping peaks at 0 dBFS, reload and restart work; no gain control.
-Since 2026-11-17 it mutes the full-scale burst of the first 100 ms, removes the DC offset (channel 0 from -22 to -75 dBFS over 5 s;
-`dev.pcm.6.dc_filter`) and declares its PCI ID for `devmatch(8)`.
+Driver: `snd_acp`, [#124](https://ron-dev.freebsd.org/FreeBSD/src/pulls/124) (commits 6c42b5d771b1, 01166de58bbf, 6ab1a79fe8cf on main 74d47d9e98e1):
+a capture-only `pcm(4)` driver for ACP 6.x, 6.3 and 7.x (revisions 0x60, 0x6f, 0x63, 0x70-0x72), with wulf's ACP 6.x drivers from #136 merged in.
+On this laptop: `pcm6`, stereo 32-bit 48 kHz, the full-scale burst of the first 100 ms muted, the DC offset removed (not with `dev.pcm.6.bitperfect=1`),
+the gain set by the mixer's `rec` level; it also records with the IOMMU on (`hw.iommu.dma=1`). `devmatch(8)` loads it.
 How it works, step by step: [docs/snd_acp_dmic.md](docs/snd_acp_dmic.md).
 
 Test the microphones in a browser (Chromium records through PulseAudio):
 
-1. `cat /dev/sndstat` lists `pcm6: <AMD ACP 7.x digital microphones> (rec)`.
+1. `cat /dev/sndstat` lists `pcm6: <AMD ACP digital microphones> (rec)`.
 2. `pactl list short sources` shows `oss_input.dsp6`: PulseAudio opens the device without extra configuration.
 3. The default source is `oss_input.dsp4` (the headset jack, because `hw.snd.default_unit` is 4).
    Select the microphones with `pactl set-default-source oss_input.dsp6`,
@@ -523,7 +522,7 @@ prints their current state.
 | NPU (AMD XDNA 2, `amdxdna`) | drm-kmod [`olivier-amdxdna`](https://github.com/ocochard/drm-kmod/compare/drm_v6.12.85_3...olivier-amdxdna); ports [`olivier-npu`](https://github.com/ocochard/freebsd-ports/compare/main...olivier-npu) (amdxdna-kmod, npu-firmware-amd-kmod, xrt, drm-latest-kmod fixes) | 8; 4 | jobs, XRT and runtime PM (NPU in D3 when idle) work on this laptop and survive suspend-to-idle; FastFlowLM tested on a Framework Desktop; needs the IOMMU on | drm-kmod, not sent | [docs/amdxdna_npu.md](docs/amdxdna_npu.md) |
 | AMD IOMMU (amdiommu) | [`olivier-amdiommu`](https://github.com/ocochard/freebsd-src/compare/main...olivier-amdiommu) (in `zbook`) | 2 | `hw.amdiommu.enable=1` alone: stock loops attaching USB, patched boots but amdgpu's SMU hangs on `PowerDownVpe` in about half the boots with `boot_verbose` (workaround `hw.amdgpu.ip_block_mask=0xfffff7ff`); with `hw.iommu.dma=1`: works, NVMe reads 2x faster than stock (433 vs 200 MB/s at 128 KB, no IOMMU 890) | landed: 014091f5aba6, 5172cc8d5571 ([#113](https://ron-dev.freebsd.org/FreeBSD/src/pulls/113)) | [bug 1](docs/bugreport_amdiommu_ir_only_loop.md), [bug 2](docs/bugreport_amdiommu_map_invalidation.md) |
 | GPU (amdgpu) | official `graphics/drm-latest-kmod` package | 0 | works with FreeBSD main of November 2026, no patch (tested 2026-11-24) | not needed ([drm-kmod #487](https://github.com/freebsd/drm-kmod/issues/487)) | [GPU features](#gpu-features) |
-| Built-in microphones (ACP PDM) | [`olivier-acp`](https://github.com/ocochard/freebsd-src/compare/main...olivier-acp) (in `zbook`) | 1 | `snd_acp`: records stereo 32-bit 48 kHz from the two digital microphones, tested | [#124](https://ron-dev.freebsd.org/FreeBSD/src/pulls/124): changes from christos's 2026-12-07 review pushed (2d5a8b2ff50f), tested; christos (2026-12-08) asks for one `snd_acp` module that picks the generation (revid 0x60, 0x6f, 0x63, 0x70-0x72) at probe time from a table, before moving to wulf's #136 | [docs/snd_acp_dmic.md](docs/snd_acp_dmic.md) |
+| Built-in microphones (ACP PDM) | [`olivier-acp`](https://github.com/ocochard/freebsd-src/compare/main...olivier-acp) (in `zbook`) | 3 | `snd_acp`: records stereo 32-bit 48 kHz from the two digital microphones, also with the IOMMU on, tested; ACP 6.x and 6.3 attach and run DMA (no microphones on the machines tested) | [#124](https://ron-dev.freebsd.org/FreeBSD/src/pulls/124): one `snd_acp` module for ACP 6.x, 6.3 and 7.x, as christos asked (2026-12-08), pushed (6ab1a79fe8cf); waiting for christos | [docs/snd_acp_dmic.md](docs/snd_acp_dmic.md) |
 | Built-in camera (AMD ISP 4.1) | drm-kmod [`amdisp`](https://github.com/ocochard/drm-kmod/compare/master...amdisp) | 2, on drm-kmod master (Linux 6.14) | `/dev/video0` through `video(4)`, attaches to ACPI `\_SB_.ISP1`, interrupt-driven, NV12 and YUYV, 640x360 to 2888x1808, 29.8 fps; a suspend stops and restarts the stream; needs the 2025/08 ISP firmware | [drm-kmod #538](https://github.com/freebsd/drm-kmod/pull/538), open: erikarn asked (2026-12-07) whether it can live in FreeBSD src; answered (2026-12-08): the amdgpu glue must stay in drm-kmod, `amdisp.c` can move to `sys/dev/amdisp/` if preferred; ISP firmware: [drm-kmod-firmware #45](https://github.com/freebsd/drm-kmod-firmware/pull/45), open | [docs/amd_isp_camera.md](docs/amd_isp_camera.md) |
 
 ### Applying the work, in order

@@ -1,65 +1,71 @@
-From 1aaddcbc7937d52981fe8ba4898a5174397c1254 Mon Sep 17 00:00:00 2001
+From 6c42b5d771b161e1be7f1a3e365c2ffa201f8446 Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 26 Nov 2026 20:58:27 +0100
-Subject: [PATCH 1/3] snd_acp70: Add a driver for AMD ACP 7.x digital
- microphones
+Subject: [PATCH 1/3] snd_acp: Add a driver for AMD ACP digital microphones
 
-The built-in microphones of Strix Halo laptops are wired to the ACP's
+The built-in microphones of many Ryzen laptops are wired to the ACP's
 PDM interface, not to the HDA codec, so FreeBSD had no way to record
 from them.  Capture only: no DSP, I2S or SoundWire.
 
-The capture driver, snd_acp_pdm, comes from wulf's driver for the ACP 6.x
-microphones of Lenovo ThinkBooks, so the ACP 6.x PCI drivers can attach
-it too.
-It now has its own lock: the channel lock recursed in chn_intr() and was
-taken on a freed channel by mixer_uninit(), which panicked on kldunload.
-It also creates the mixer before pcm_register() and restarts a recording
-on resume.
+One PCI driver serves ACP 6.x (revisions 0x60 and 0x6f), 6.3 (0x63)
+and 7.x (0x70 to 0x72).  A per-generation table holds what differs:
+the power-on masks, the pin configurations that route PDM, the clock
+mux and DSP control writes, and how the firmware reports microphones.
+The register sequences follow Linux's yc and ps drivers; the ACP 6.x
+model list, for firmware without the AcpDmicConnected property, comes
+from Linux's yc_acp_quirk_table.
+
+Each power and reset poll gives up after 2 ms (400 polls of 5 us),
+the longest Linux bound, that of 7.x; on revisions 0x60, 0x63 and 0x70
+the ACP was already powered and reset completed at the first read.
+
+The capture driver, acp-pdm.c, comes from wulf's driver for the ACP
+6.x microphones of Lenovo ThinkBooks.  It now has its own lock: the
+channel lock recursed in chn_intr() and was taken on a freed channel
+by mixer_uninit(), which panicked on kldunload.  It also creates the
+mixer before pcm_register() and restarts a recording on resume.
 
 The PCI ID, 1022:15e2, is that of every ACP since Raven, so devmatch(8)
-loads snd_acp70 on any Ryzen machine with an ACP; probe keeps revisions
-0x70 to 0x72.
+loads snd_acp on any Ryzen machine with an ACP; probe keeps the
+revisions above.
 
-Reviewed by:	christos, wulf
 Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/124
 Co-authored-by:	Vladimir Kondratyev <wulf@FreeBSD.org>
 ---
- share/man/man4/Makefile                   |   1 +
- share/man/man4/snd_acp70.4                | 101 +++++
- sys/conf/NOTES                            |   2 +
- sys/conf/files                            |   2 +
- sys/dev/sound/pci/acp/acp-pdm.c           | 439 ++++++++++++++++++++++
- sys/dev/sound/pci/acp/acp.h               | 119 ++++++
- sys/dev/sound/pci/acp/acp70.c             | 411 ++++++++++++++++++++
- sys/modules/sound/driver/Makefile         |   4 +
- sys/modules/sound/driver/acp70/Makefile   |   7 +
- sys/modules/sound/driver/acp_pdm/Makefile |   7 +
- 10 files changed, 1093 insertions(+)
- create mode 100644 share/man/man4/snd_acp70.4
+ share/man/man4/Makefile               |   1 +
+ share/man/man4/snd_acp.4              | 112 +++++
+ sys/conf/NOTES                        |   2 +
+ sys/conf/files                        |   2 +
+ sys/dev/sound/pci/acp/acp-pdm.c       | 441 +++++++++++++++++
+ sys/dev/sound/pci/acp/acp.c           | 677 ++++++++++++++++++++++++++
+ sys/dev/sound/pci/acp/acp.h           | 120 +++++
+ sys/modules/sound/driver/Makefile     |   2 +-
+ sys/modules/sound/driver/acp/Makefile |   8 +
+ 9 files changed, 1364 insertions(+), 1 deletion(-)
+ create mode 100644 share/man/man4/snd_acp.4
  create mode 100644 sys/dev/sound/pci/acp/acp-pdm.c
+ create mode 100644 sys/dev/sound/pci/acp/acp.c
  create mode 100644 sys/dev/sound/pci/acp/acp.h
- create mode 100644 sys/dev/sound/pci/acp/acp70.c
- create mode 100644 sys/modules/sound/driver/acp70/Makefile
- create mode 100644 sys/modules/sound/driver/acp_pdm/Makefile
+ create mode 100644 sys/modules/sound/driver/acp/Makefile
 
 diff --git a/share/man/man4/Makefile b/share/man/man4/Makefile
-index 0dee4adad6e8..01a84f5adce9 100644
+index c6b40af44c2f..c68dbdedf7a3 100644
 --- a/share/man/man4/Makefile
 +++ b/share/man/man4/Makefile
 @@ -568,6 +568,7 @@ MAN=	aac.4 \
  	smbus.4 \
  	smp.4 \
  	smsc.4 \
-+	snd_acp70.4 \
++	snd_acp.4 \
  	snd_als4000.4 \
  	snd_atiixp.4 \
  	snd_cmi.4 \
-diff --git a/share/man/man4/snd_acp70.4 b/share/man/man4/snd_acp70.4
+diff --git a/share/man/man4/snd_acp.4 b/share/man/man4/snd_acp.4
 new file mode 100644
-index 000000000000..f296a3e0c68f
+index 000000000000..f08667749b17
 --- /dev/null
-+++ b/share/man/man4/snd_acp70.4
-@@ -0,0 +1,101 @@
++++ b/share/man/man4/snd_acp.4
+@@ -0,0 +1,112 @@
 +.\"-
 +.\" SPDX-License-Identifier: BSD-2-Clause
 +.\"
@@ -86,37 +92,33 @@ index 000000000000..f296a3e0c68f
 +.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 +.\" SUCH DAMAGE.
 +.\"
-+.Dd November 27, 2026
-+.Dt SND_ACP70 4
++.Dd December 8, 2026
++.Dt SND_ACP 4
 +.Os
 +.Sh NAME
-+.Nm snd_acp70
-+.Nd "AMD Audio Coprocessor 7.x digital microphone driver"
++.Nm snd_acp
++.Nd "AMD Audio Coprocessor digital microphone driver"
 +.Sh SYNOPSIS
 +To compile this driver into the kernel, place the following lines in your
 +kernel configuration file:
 +.Bd -ragged -offset indent
 +.Cd "device sound"
-+.Cd "device snd_acp70"
++.Cd "device snd_acp"
 +.Ed
 +.Pp
 +Alternatively, to load the driver as a module at boot time, place the
 +following line in
 +.Xr loader.conf 5 :
 +.Bd -literal -offset indent
-+snd_acp70_load="YES"
++snd_acp_load="YES"
 +.Ed
-+.Pp
-+The module loads
-+.Pa snd_acp_pdm.ko ,
-+the capture driver for the PDM interface, which it depends on.
 +.Sh DESCRIPTION
 +The
 +.Nm
 +driver allows the generic audio driver,
 +.Xr sound 4 ,
 +to record from the built-in digital microphones connected to the PDM
-+interface of the AMD Audio Coprocessor (ACP) 7.x.
++interface of the AMD Audio Coprocessor (ACP) 6.x, 6.3 and 7.x.
 +It provides one recording channel, stereo, 32-bit signed little-endian
 +samples at 48 kHz; the
 +.Xr sound 4
@@ -129,23 +131,36 @@ index 000000000000..f296a3e0c68f
 +sets the microphones' gain in four steps of about 6 dB; the default, 100,
 +is the highest.
 +.Pp
-+The driver attaches only when the firmware reports digital microphones:
-+the ACP pin configuration must route the PDM interface, the ACPI node at
-+address 2 below the ACP device must have the
-+.Va acp-audio-device-type
-+property 2, and the ACPI
++The driver attaches only when the firmware reports digital microphones.
++The ACP pin configuration must route the PDM interface, and the ACPI
 +.Va _WOV
 +method of the ACP device, when present, must not return 0.
++On ACP 6.3 and 7.x, the ACPI node at address 2 below the ACP device must
++have the
++.Va acp-audio-device-type
++property 2.
++On ACP 6.x, the ACP device must have the
++.Va AcpDmicConnected
++property 1 and a
++.Va _WOV
++method, or the laptop must be in the driver's list of models whose
++firmware does not report its microphones.
 +The ACP's DSP and its I2S and SoundWire links are not used.
 +.Sh HARDWARE
 +The
 +.Nm
-+driver supports the following devices:
++driver supports the following devices (PCI 1022:15e2):
 +.Pp
 +.Bl -bullet -compact
 +.It
-+AMD Audio Coprocessor 7.x (PCI 1022:15e2, revisions 0x70 to 0x72),
-+as found in the Ryzen AI Max (Strix Halo) processors
++AMD Audio Coprocessor 6.x (revisions 0x60 and 0x6f), as found in the
++Ryzen 6000 and 7035 (Rembrandt) processors
++.It
++AMD Audio Coprocessor 6.3 (revision 0x63), as found in the Ryzen 7040
++and 8040 (Phoenix, Hawk Point) processors
++.It
++AMD Audio Coprocessor 7.x (revisions 0x70 to 0x72), as found in the
++Ryzen AI Max (Strix Halo) processors
 +.El
 +.Sh SEE ALSO
 +.Xr sound 4 ,
@@ -157,49 +172,51 @@ index 000000000000..f296a3e0c68f
 +.Fx 16.0 .
 +.Sh AUTHORS
 +.An -nosplit
-+The PDM capture driver was written by
-+.An Vladimir Kondratyev Aq Mt wulf@FreeBSD.org .
-+.An Olivier Cochard Aq Mt olivier@FreeBSD.org
-+added the ACP 7.x support.
++The
++.Nm
++driver was written by
++.An Vladimir Kondratyev Aq Mt wulf@FreeBSD.org
++and
++.An Olivier Cochard Aq Mt olivier@FreeBSD.org .
 diff --git a/sys/conf/NOTES b/sys/conf/NOTES
-index c535aefc79ef..caff1c85ee43 100644
+index c81b1f9dcb88..7eb8528bec43 100644
 --- a/sys/conf/NOTES
 +++ b/sys/conf/NOTES
 @@ -2109,6 +2109,7 @@ device		sound
  #		    zero if don't know what to put in (and you don't,
  #		    since this is unsupported at the moment...).
  #
-+# snd_acp70:		AMD ACP 7.x digital microphones (PDM).
++# snd_acp:		AMD ACP 6.x and 7.x digital microphones (PDM).
  # snd_als4000:		Avance Logic ALS4000 PCI.
  # snd_atiixp:		ATI IXP 200/300/400 PCI.
  # snd_cmi:		CMedia CMI8338/CMI8738 PCI.
-@@ -2140,6 +2141,7 @@ device		sound
+@@ -2141,6 +2142,7 @@ device		sound
  # snd_via82c686:	VIA VT82C686A PCI.
  # snd_vibes:		S3 Sonicvibes PCI.
  
-+device		snd_acp70
++device		snd_acp
  device		snd_als4000
  device		snd_atiixp
  device		snd_cmi
 diff --git a/sys/conf/files b/sys/conf/files
-index ec23358e514d..b91679e9a889 100644
+index 906b08f5517c..98226ad06e2d 100644
 --- a/sys/conf/files
 +++ b/sys/conf/files
-@@ -3218,6 +3218,8 @@ dev/smc/if_smc.c		optional smc
- dev/smc/if_smc_acpi.c		optional smc acpi
+@@ -3219,6 +3219,8 @@ dev/smc/if_smc_acpi.c		optional smc acpi
  dev/smc/if_smc_fdt.c		optional smc fdt
  dev/snp/snp.c			optional snp
-+dev/sound/pci/acp/acp-pdm.c	optional snd_acp70 acpi pci
-+dev/sound/pci/acp/acp70.c	optional snd_acp70 acpi pci
+ dev/sound/i2c/cs35l54.c		optional snd_cs35l54 acpi efirt gpio iicbus snd_hda
++dev/sound/pci/acp/acp-pdm.c	optional snd_acp acpi pci
++dev/sound/pci/acp/acp.c		optional snd_acp acpi pci
  dev/sound/pci/als4000.c		optional snd_als4000 pci
  dev/sound/pci/atiixp.c		optional snd_atiixp pci
  dev/sound/pci/cmi.c		optional snd_cmi pci
 diff --git a/sys/dev/sound/pci/acp/acp-pdm.c b/sys/dev/sound/pci/acp/acp-pdm.c
 new file mode 100644
-index 000000000000..9696315cb284
+index 000000000000..83b7db4af3e8
 --- /dev/null
 +++ b/sys/dev/sound/pci/acp/acp-pdm.c
-@@ -0,0 +1,439 @@
+@@ -0,0 +1,441 @@
 +/*-
 + * SPDX-License-Identifier: BSD-2-Clause
 + *
@@ -230,7 +247,7 @@ index 000000000000..9696315cb284
 +
 +/*
 + * Capture from the digital microphones on the PDM interface of the AMD
-+ * ACP, a pcm child of the per-generation PCI driver.  The register
++ * ACP, a pcm child of the PCI driver, acp.c.  The register
 + * programming follows the Linux driver in sound/soc/amd/ps.
 + */
 +
@@ -471,8 +488,12 @@ index 000000000000..9696315cb284
 +	mtx_lock(&scp->lock);
 +	if (go == PCMTRIG_START && !ch->run)
 +		error = acp_pdm_start(scp);
-+	else if (go != PCMTRIG_START && ch->run)
-+		acp_pdm_stop(scp);
++	else if (go != PCMTRIG_START) {
++		/* Stopped while suspended: no restart at resume. */
++		ch->resume = false;
++		if (ch->run)
++			acp_pdm_stop(scp);
++	}
 +	mtx_unlock(&scp->lock);
 +	return (error);
 +}
@@ -636,15 +657,13 @@ index 000000000000..9696315cb284
 +	PCM_SOFTC_SIZE,
 +};
 +
-+DRIVER_MODULE(snd_acp_pdm, acp, acp_pdm_driver, 0, 0);
-+MODULE_DEPEND(snd_acp_pdm, sound, 1, 1, 1);
-+MODULE_VERSION(snd_acp_pdm, 1);
-diff --git a/sys/dev/sound/pci/acp/acp.h b/sys/dev/sound/pci/acp/acp.h
++DRIVER_MODULE(snd_acp, acp, acp_pdm_driver, 0, 0);
+diff --git a/sys/dev/sound/pci/acp/acp.c b/sys/dev/sound/pci/acp/acp.c
 new file mode 100644
-index 000000000000..7a099764d234
+index 000000000000..6c382ac94f0d
 --- /dev/null
-+++ b/sys/dev/sound/pci/acp/acp.h
-@@ -0,0 +1,119 @@
++++ b/sys/dev/sound/pci/acp/acp.c
+@@ -0,0 +1,677 @@
 +/*-
 + * SPDX-License-Identifier: BSD-2-Clause
 + *
@@ -674,8 +693,691 @@ index 000000000000..7a099764d234
 + */
 +
 +/*
-+ * AMD Audio Coprocessor (ACP): registers and the state shared between a
-+ * per-generation PCI driver and the PDM capture driver, acp-pdm.c.
++ * AMD Audio Coprocessor 6.x, 6.3 and 7.x: power, reset and interrupt of
++ * the PCI function, and a pcm child (acp-pdm.c) for the digital
++ * microphones.  The register programming follows the Linux drivers in
++ * sound/soc/amd/yc (6.x) and sound/soc/amd/ps (6.3 and 7.x).
++ */
++
++#include <sys/param.h>
++#include <sys/bus.h>
++#include <sys/kernel.h>
++#include <sys/lock.h>
++#include <sys/module.h>
++#include <sys/mutex.h>
++#include <sys/rman.h>
++#include <sys/uuid.h>
++
++#include <machine/bus.h>
++
++#include <contrib/dev/acpica/include/acpi.h>
++#include <dev/acpica/acpivar.h>
++
++#include <dev/pci/pcireg.h>
++#include <dev/pci/pcivar.h>
++
++#include <dev/sound/pci/acp/acp.h>
++
++#define	ACP_TIMEOUT		400	/* polls of 5 us */
++#define	ACP_DMIC_ADDR		0x02	/* _ADR of the DMIC node */
++#define	ACP_DMIC_DEV		0x02	/* acp-audio-device-type */
++
++/*
++ * What differs between generations: bit N of pdm_configs is set when pin
++ * config N routes the PDM interface; where used, ACP_CLKMUX_SEL and
++ * ACP_ZSC_DSP_CTRL get their on values in acp_init(), off in acp_deinit().
++ */
++struct acp_gen {
++	const char	*desc;
++	uint32_t	pgfsm_on;	/* ACP_PGFSM_CONTROL to power on */
++	uint32_t	pgfsm_mask;	/* state bits of ACP_PGFSM_STATUS */
++	uint32_t	pgfsm_busy;	/* state that needs no power-on write */
++	uint32_t	pdm_configs;	/* ACP_PIN_CONFIG values routing PDM */
++	bool		clkmux;		/* ACP_CLKMUX_SEL used */
++	bool		zsc;		/* ACP_ZSC_DSP_CTRL used */
++	bool		control_off;	/* ACP_CONTROL 0 at deinit */
++	bool		dmic_node;	/* DMIC child node, else _DSD and DMI */
++};
++
++static const struct acp_gen acp6x_gen = {
++	.desc = "AMD ACP 6.x Audio Coprocessor",
++	.pgfsm_on = 0x01,
++	.pgfsm_mask = 0x03,
++	.pgfsm_busy = 0x01,	/* power-on in progress */
++	.pdm_configs = 0x7DF0,	/* 4-8, 10-14 */
++	.clkmux = true,
++	.control_off = true,
++};
++
++static const struct acp_gen acp63_gen = {
++	.desc = "AMD ACP 6.3 Audio Coprocessor",
++	.pgfsm_on = 0x01,
++	.pgfsm_mask = 0x03,
++	.pgfsm_busy = 0x01,	/* power-on in progress */
++	.pdm_configs = 0x7DF0,	/* 4-8, 10-14 */
++	.zsc = true,
++	.control_off = true,
++	.dmic_node = true,
++};
++
++static const struct acp_gen acp70_gen = {
++	.desc = "AMD ACP 7.x Audio Coprocessor",
++	.pgfsm_on = 0x1F,
++	.pgfsm_mask = 0xFF,
++	.pgfsm_busy = 0x00,	/* powered on */
++	.pdm_configs = 0x1E7DF0, /* 4-8, 10-14, 17-20 */
++	.zsc = true,
++	.dmic_node = true,
++};
++
++struct acp_softc {
++	struct acp_pdm_pcminfo	pdm;
++	device_t		dev;
++	const struct acp_gen	*gen;
++	struct resource		*io;
++	int			ioid;
++	struct resource		*irq;
++	int			irqid;
++	void			*ih;
++};
++
++/*
++ * ACP 6.x laptops with digital microphones but no AcpDmicConnected
++ * property, as in Linux's yc_acp_quirk_table: board vendor, product name,
++ * board name, product version; NULL matches any, others are substrings.
++ */
++static const struct acp_dmi {
++	const char	*maker;		/* smbios.planar.maker */
++	const char	*product;	/* smbios.system.product */
++	const char	*board;		/* smbios.planar.product */
++	const char	*version;	/* smbios.system.version */
++} acp6x_dmi[] = {
++	{ "Acer", "Aspire AG14-22P" },
++	{ "Lecoo", "Bellator N176" },
++	{ "HP", "HP Laptop 15-fc0xxx" },
++	{ "HP", "OMEN Gaming Laptop 16-ap0xxx" },
++	{ "Dell Inc.", "Dell G15 5525" },
++	{ "LENOVO", "21D0" },
++	{ "LENOVO", "21D1" },
++	{ "LENOVO", "21D2" },
++	{ "LENOVO", "21D3" },
++	{ "LENOVO", "21D4" },
++	{ "LENOVO", "21D5" },
++	{ "LENOVO", "21CF" },
++	{ "LENOVO", "21CG" },
++	{ "LENOVO", "21CQ" },
++	{ "LENOVO", "21CR" },
++	{ "LENOVO", "21CM" },
++	{ "LENOVO", "21CN" },
++	{ "LENOVO", "21CH" },
++	{ "LENOVO", "21CJ" },
++	{ "LENOVO", "21CK" },
++	{ "LENOVO", "21CL" },
++	{ "LENOVO", "21EF" },
++	{ "LENOVO", "21EM" },
++	{ "LENOVO", "21EN" },
++	{ "LENOVO", "21HY" },
++	{ "LENOVO", "21J0" },
++	{ "LENOVO", "21J5" },
++	{ "LENOVO", "21J6" },
++	{ "LENOVO", "21JN" },
++	{ "LENOVO", "21M1" },
++	{ "LENOVO", "21M3" },
++	{ "LENOVO", "21M4" },
++	{ "LENOVO", "21M5" },
++	{ "LENOVO", "21M6" },
++	{ "LENOVO", "21ME" },
++	{ "LENOVO", "82QF" },
++	{ "LENOVO", "82TL" },
++	{ "LENOVO", "82UG" },
++	{ "LENOVO", "82UU" },
++	{ "LENOVO", "82V2" },
++	{ "LENOVO", "82YM" },
++	{ "LENOVO", "83AS" },
++	{ "LENOVO", "83BS" },
++	{ "LENOVO", "83HN" },
++	{ "LENOVO", "83L3" },
++	{ "LENOVO", "83N6" },
++	{ "LENOVO", "83Q2" },
++	{ "LENOVO", "83Q3" },
++	{ "LENOVO", "83UU" },
++	{ "LENOVO", "84CS" },
++	{ "LENOVO", "83VD" },
++	{ "RB", "Nitro ANV15-41" },
++	{ "RB", "Nitro AN16-41" },
++	{ "RB", "Nitro AN17-41" },
++	{ "LENOVO", "83J2" },
++	{ "LENOVO", "83J3" },
++	{ "ASUSTeK COMPUTER INC.", "UM5302TA" },
++	{ "ASUSTeK COMPUTER INC.", "M5402RA" },
++	{ "ASUSTeK COMPUTER INC.", "M5602RA" },
++	{ "ASUSTeK COMPUTER INC.", "M6400RC" },
++	{ "ASUSTeK COMPUTER INC.", "M3402RA" },
++	{ "ASUSTeK COMPUTER INC.", "M6500RC" },
++	{ "ASUSTeK COMPUTER INC.", "M6500RE" },
++	{ "ASUSTeK COMPUTER INC.", "M6501RM" },
++	{ "ASUSTeK COMPUTER INC.", "E1404FA" },
++	{ "ASUSTeK COMPUTER INC.", "E1504FA" },
++	{ "ASUSTeK COMPUTER INC.", "M7600RE" },
++	{ "ASUSTeK COMPUTER INC.", "M3502RA" },
++	{ "Micro-Star International Co., Ltd.", "Bravo 15 B7ED" },
++	{ "Micro-Star International Co., Ltd.", "Crosshair A17 HX D8WFKG" },
++	{ "Micro-Star International Co., Ltd.", "Bravo 15 C7VE" },
++	{ "Micro-Star International Co., Ltd.", "Bravo 15 C7VF" },
++	{ "Micro-Star International Co., Ltd.", "Alpha 17 C7VF" },
++	{ "Micro-Star International Co., Ltd.", "Bravo 17 D7VEK" },
++	{ "Micro-Star International Co., Ltd.", "Bravo 17 D7VF" },
++	{ "Micro-Star International Co., Ltd.", "Vector A16 HX A8WHG" },
++	{ "Micro-Star International Co., Ltd.", "Crosshair A16 HX D7WFKG" },
++	{ "Micro-Star International Co., Ltd.", "Raider A18 HX A7VHG" },
++	{ "Micro-Star International Co., Ltd.", "Vector A16 HX A8WIG" },
++	{ "Micro-Star International Co., Ltd.", "Raider A18 HX A9WJG" },
++	{ "Alienware", "Alienware m15 R7 AMD" },
++	{ "Alienware", "Alienware m17 R5 AMD" },
++	{ "Alienware", "Alienware m18 R1 AMD" },
++	{ "TIMI", "Redmi Book Pro 14 2022" },
++	{ "TIMI", "Redmi Book Pro 15 2022" },
++	{ "TIMI", "Xiaomi Book Pro 14 2022" },
++	{ "TIMI", "Redmi G 2022" },
++	{ "Razer", "Blade 14 (2022) - RZ09-0427" },
++	{ "RB", "Swift SFA16-41" },
++	{ "IRBIS", "15NBC1011" },
++	{ "ASUSTeK COMPUTER INC.", "ASUS EXPERTBOOK PM1503CDA" },
++	{ "HP", "OMEN by HP Gaming Laptop 16z-n000" },
++	{ "HP", "Victus by HP Gaming Laptop 15-fb1xxx" },
++	{ "HP", "Victus by HP Gaming Laptop 15-fb2xxx" },
++	{ "HP", NULL, "8A42" },
++	{ "HP", NULL, "8A43" },
++	{ "HP", NULL, "8A44" },
++	{ "HP", NULL, "8A22" },
++	{ "HP", NULL, "8A3E" },
++	{ "HP", NULL, "8A7F" },
++	{ "HP", NULL, "8A81" },
++	{ "HP", NULL, "8B27" },
++	{ "HP", NULL, "8B2F" },
++	{ "HP", NULL, "8BD6" },
++	{ "HP", NULL, "8DC2" },
++	{ "HP", NULL, "8EE3" },
++	{ "HP", NULL, "8EE4" },
++	{ "HP", NULL, "8E35" },
++	{ "HP", NULL, "8F06" },
++	{ "HP", "Victus by HP Laptop 16-e1xxx" },
++	{ "MECHREVO", NULL, "MRID6" },
++	{ "MDC", NULL, "Herbag_MDU" },
++	{ "MDC", NULL, "Herbag2_MDU" },
++	{ "System76", NULL, NULL, "pang12" },
++	{ "System76", NULL, NULL, "pang13" },
++	{ "Micro-Star International Co., Ltd.", "Bravo 15 C7UCX" },
++	{ "HONOR", "GOH-X" },
++	{ "RB", NULL, "XyloD5_RBU" },
++	{ "ASUSTeK COMPUTER INC.", "Vivobook_ASUSLaptop M6501RR_M6501RR" },
++	{ "ASUSTeK COMPUTER INC.", "ASUS EXPERTBOOK BM1503CDA" },
++	{ "ASUSTeK COMPUTER INC.", NULL, "PM1503CDA" },
++	{ "ASUSTeK COMPUTER INC.", NULL, "BM1403CDA" },
++	{ "Micro-Star International Co., Ltd.", "Thin A15 B7VF" },
++	{ "Micro-Star International Co., Ltd.", "Thin A15 B7VE" },
++	{ "Micro-Star International Co., Ltd.", "Thin A15 B7UC" },
++	{ "ASUSTeK COMPUTER INC.", "M7601RM" },
++	{ "Micro-Star International Co., Ltd.", NULL, "MS-17LN" },
++	{ "ASUSTeK COMPUTER INC.", NULL, "PM1403CDA" },
++	{ "ASUSTeK COMPUTER INC.", "Vivobook_ASUSLaptop M6500RE_M6500RE" },
++	{ "XIAOMI", NULL, "TM2423" },
++	{ "Hewlett-Packard", "HP 255R 15.6 inch G10 Notebook PC" },
++	{ "ASUSTeK COMPUTER INC.", "TUF Gaming A16 FA607NUQ" },
++	{ "GIGABYTE", "GIGABYTE EAGLE 9MJ" },
++};
++
++/* "Device Properties UUID for _DSD", daffd814-6eba-4d8c-8a91-bc9bbf4aa301 */
++static const struct uuid acp_dsd_uuid = {
++	0xdaffd814, 0x6eba, 0x4d8c, 0x8a, 0x91,
++	{ 0xbc, 0x9b, 0xbf, 0x4a, 0xa3, 0x01 }
++};
++
++static void
++acp_intr(void *arg)
++{
++	struct acp_softc *sc = arg;
++
++	if ((acp_read_4(sc, ACP_EXTERNAL_INTR_STAT) &
++	    (1U << PDM_DMA_STAT)) == 0)
++		return;
++	acp_write_4(sc, ACP_EXTERNAL_INTR_STAT, 1U << PDM_DMA_STAT);
++	if (sc->pdm.ih != NULL)
++		sc->pdm.ih(&sc->pdm);
++}
++
++/* Wait until (register & mask) == want; 0 on success. */
++static int
++acp_poll(struct acp_softc *sc, bus_size_t reg, uint32_t mask, uint32_t want)
++{
++	int retries;
++
++	for (retries = 0; retries < ACP_TIMEOUT; retries++) {
++		if ((acp_read_4(sc, reg) & mask) == want)
++			return (0);
++		DELAY(5);
++	}
++	return (ETIMEDOUT);
++}
++
++static int
++acp_reset(struct acp_softc *sc)
++{
++	int retries;
++
++	acp_write_4(sc, ACP_SOFT_RESET, 1);
++	for (retries = 0; (acp_read_4(sc, ACP_SOFT_RESET) &
++	    ACP_SOFT_RESET_SOFTRESET_AUDDONE_MASK) == 0; retries++) {
++		if (retries == ACP_TIMEOUT)
++			return (ETIMEDOUT);
++		DELAY(5);
++	}
++	acp_write_4(sc, ACP_SOFT_RESET, 0);
++	return (acp_poll(sc, ACP_SOFT_RESET, 0xffffffff, 0));
++}
++
++static int
++acp_init(struct acp_softc *sc)
++{
++	const struct acp_gen *gen = sc->gen;
++	uint32_t st;
++
++	st = acp_read_4(sc, ACP_PGFSM_STATUS);
++	if (st != 0) {
++		if ((st & gen->pgfsm_mask) != gen->pgfsm_busy)
++			acp_write_4(sc, ACP_PGFSM_CONTROL, gen->pgfsm_on);
++		if (acp_poll(sc, ACP_PGFSM_STATUS, 0xffffffff, 0) != 0) {
++			device_printf(sc->dev, "power on failed (status %#x)\n",
++			    acp_read_4(sc, ACP_PGFSM_STATUS));
++			return (ETIMEDOUT);
++		}
++	}
++	acp_write_4(sc, ACP_CONTROL, 0x01);
++	if (acp_reset(sc) != 0) {
++		device_printf(sc->dev, "reset failed\n");
++		return (ETIMEDOUT);
++	}
++	if (gen->clkmux)
++		acp_write_4(sc, ACP_CLKMUX_SEL, 0x03);
++	if (gen->zsc)
++		acp_write_4(sc, ACP_ZSC_DSP_CTRL, 0);
++	/* Only the PDM source, which acp-pdm.c enables while it records. */
++	acp_write_4(sc, ACP_EXTERNAL_INTR_STAT, ACP_EXT_INTR_STAT_CLEAR_MASK);
++	acp_write_4(sc, ACP_EXTERNAL_INTR_CNTL, 0);
++	acp_write_4(sc, ACP_EXTERNAL_INTR_ENB, 0x01);
++	return (0);
++}
++
++static void
++acp_deinit(struct acp_softc *sc)
++{
++	const struct acp_gen *gen = sc->gen;
++
++	acp_write_4(sc, ACP_EXTERNAL_INTR_STAT, ACP_EXT_INTR_STAT_CLEAR_MASK);
++	acp_write_4(sc, ACP_EXTERNAL_INTR_CNTL, 0);
++	acp_write_4(sc, ACP_EXTERNAL_INTR_ENB, 0);
++	if (acp_reset(sc) != 0)
++		device_printf(sc->dev, "reset failed\n");
++	if (gen->clkmux)
++		acp_write_4(sc, ACP_CLKMUX_SEL, 0);
++	if (gen->control_off)
++		acp_write_4(sc, ACP_CONTROL, 0);
++	if (gen->zsc)
++		acp_write_4(sc, ACP_ZSC_DSP_CTRL, 0x01);
++}
++
++/* The integer _DSD property propname of handle; 0 on success. */
++static int
++acp_get_dsd_int(ACPI_HANDLE handle, const char *propname, UINT64 *value)
++{
++	ACPI_BUFFER buf = { ACPI_ALLOCATE_BUFFER, NULL };
++	ACPI_OBJECT *dsd, *uuid, *props, *pkg;
++	int error;
++	UINT32 i;
++
++	if (ACPI_FAILURE(AcpiEvaluateObject(handle, "_DSD", NULL, &buf)))
++		return (ENOENT);
++	error = ENOENT;
++	dsd = buf.Pointer;
++	if (dsd->Type != ACPI_TYPE_PACKAGE)
++		goto out;
++	/* Pairs of a UUID and a package: find the device properties. */
++	props = NULL;
++	for (i = 0; i + 1 < dsd->Package.Count; i += 2) {
++		uuid = &dsd->Package.Elements[i];
++		if (uuid->Type == ACPI_TYPE_BUFFER &&
++		    uuid->Buffer.Length == sizeof(acp_dsd_uuid) &&
++		    memcmp(uuid->Buffer.Pointer, &acp_dsd_uuid,
++		    sizeof(acp_dsd_uuid)) == 0 &&
++		    dsd->Package.Elements[i + 1].Type == ACPI_TYPE_PACKAGE) {
++			props = &dsd->Package.Elements[i + 1];
++			break;
++		}
++	}
++	if (props == NULL)
++		goto out;
++	for (i = 0; i < props->Package.Count; i++) {
++		pkg = &props->Package.Elements[i];
++		if (pkg->Type != ACPI_TYPE_PACKAGE || pkg->Package.Count != 2 ||
++		    pkg->Package.Elements[0].Type != ACPI_TYPE_STRING ||
++		    strcmp(pkg->Package.Elements[0].String.Pointer,
++		    propname) != 0)
++			continue;
++		if (pkg->Package.Elements[1].Type == ACPI_TYPE_INTEGER) {
++			*value = pkg->Package.Elements[1].Integer.Value;
++			error = 0;
++		}
++		break;
++	}
++out:
++	AcpiOsFree(buf.Pointer);
++	return (error);
++}
++
++static ACPI_STATUS
++acp_find_dmic_node(ACPI_HANDLE handle, UINT32 level, void *context,
++    void **retval)
++{
++	UINT32 adr;
++
++	if (ACPI_FAILURE(acpi_GetInteger(handle, "_ADR", &adr)) ||
++	    adr != ACP_DMIC_ADDR)
++		return (AE_OK);
++	*retval = handle;
++	return (AE_CTRL_TERMINATE);
++}
++
++/* want is NULL or a substring of the kenv value have. */
++static bool
++acp_dmi_str(const char *want, const char *have)
++{
++	return (want == NULL || (have != NULL && strstr(have, want) != NULL));
++}
++
++static bool
++acp6x_dmi_match(void)
++{
++	const struct acp_dmi *d;
++	char *maker, *product, *board, *version;
++	bool found;
++
++	maker = kern_getenv("smbios.planar.maker");
++	product = kern_getenv("smbios.system.product");
++	board = kern_getenv("smbios.planar.product");
++	version = kern_getenv("smbios.system.version");
++	found = false;
++	for (d = acp6x_dmi; d < acp6x_dmi + nitems(acp6x_dmi); d++) {
++		if (acp_dmi_str(d->maker, maker) &&
++		    acp_dmi_str(d->product, product) &&
++		    acp_dmi_str(d->board, board) &&
++		    acp_dmi_str(d->version, version)) {
++			found = true;
++			break;
++		}
++	}
++	freeenv(maker);
++	freeenv(product);
++	freeenv(board);
++	freeenv(version);
++	return (found);
++}
++
++/*
++ * As Linux: the pin configuration routes the PDM interface and _WOV of the
++ * ACP, when present, is not 0.  On 6.3 and 7.x, the DMIC node below the
++ * ACP says it is one.  On 6.x, the ACP's AcpDmicConnected property is 1
++ * while _WOV is present, or the laptop is in acp6x_dmi[].
++ */
++static bool
++acp_has_dmic(struct acp_softc *sc)
++{
++	ACPI_HANDLE h, dmic = NULL;
++	UINT64 val;
++	UINT32 config, wov;
++	bool has_wov;
++
++	config = acp_read_4(sc, ACP_PIN_CONFIG);
++	if (config >= 32 || (sc->gen->pdm_configs & (1U << config)) == 0)
++		return (false);
++	if ((h = acpi_get_handle(sc->dev)) == NULL)
++		return (false);
++	has_wov = ACPI_SUCCESS(acpi_GetInteger(h, "_WOV", &wov));
++	if (has_wov && wov == 0)
++		return (false);
++	if (!sc->gen->dmic_node)
++		return ((has_wov && acp_get_dsd_int(h, "AcpDmicConnected",
++		    &val) == 0 && val == 1) || acp6x_dmi_match());
++	if (ACPI_FAILURE(AcpiWalkNamespace(ACPI_TYPE_DEVICE, h, 1,
++	    acp_find_dmic_node, NULL, NULL, &dmic)) || dmic == NULL)
++		return (false);
++	return (acp_get_dsd_int(dmic, "acp-audio-device-type", &val) == 0 &&
++	    val == ACP_DMIC_DEV);
++}
++
++static const struct pci_device_table acp_ids[] = {
++	{ PCI_DEV(0x1022, 0x15e2),
++	  PCI_DESCR("AMD Audio Coprocessor") },
++};
++
++static const struct acp_gen *
++acp_lookup(device_t dev)
++{
++	if (pci_match_device(dev, acp_ids, nitems(acp_ids)) == NULL)
++		return (NULL);
++	/* Not in acp_ids[]: pci(4) gives devmatch(8) no revid to match. */
++	switch (pci_get_revid(dev)) {
++	case 0x60:
++	case 0x6f:
++		return (&acp6x_gen);
++	case 0x63:
++		return (&acp63_gen);
++	case 0x70:
++	case 0x71:
++	case 0x72:
++		return (&acp70_gen);
++	default:
++		return (NULL);
++	}
++}
++
++static int
++acp_probe(device_t dev)
++{
++	const struct acp_gen *gen;
++
++	if ((gen = acp_lookup(dev)) == NULL)
++		return (ENXIO);
++	device_set_desc(dev, gen->desc);
++	return (BUS_PROBE_DEFAULT);
++}
++
++
++static void
++acp_release(struct acp_softc *sc)
++{
++	if (sc->ih != NULL)
++		bus_teardown_intr(sc->dev, sc->irq, sc->ih);
++	if (sc->irq != NULL)
++		bus_release_resource(sc->dev, SYS_RES_IRQ, sc->irqid, sc->irq);
++	if (sc->irqid != 0)
++		pci_release_msi(sc->dev);
++	if (sc->io != NULL)
++		bus_release_resource(sc->dev, SYS_RES_MEMORY, sc->ioid, sc->io);
++}
++
++static int
++acp_attach(device_t dev)
++{
++	struct acp_softc *sc = device_get_softc(dev);
++	int msic;
++
++	sc->dev = dev;
++	sc->gen = acp_lookup(dev);
++	pci_enable_busmaster(dev);
++
++	sc->ioid = PCIR_BAR(0);
++	sc->io = bus_alloc_resource_any(dev, SYS_RES_MEMORY, &sc->ioid,
++	    RF_ACTIVE);
++	if (sc->io == NULL) {
++		device_printf(dev, "cannot map registers\n");
++		return (ENXIO);
++	}
++	/* The highest access is the last page table entry of the ring. */
++	if (rman_get_size(sc->io) < ACP_SCRATCH_REG_0 +
++	    ACP_PDM_BUFSZ / PAGE_SIZE * 8) {
++		device_printf(dev, "register window too small\n");
++		goto bad;
++	}
++	if (acp_init(sc) != 0)
++		goto bad;
++	if (!acp_has_dmic(sc)) {
++		device_printf(dev, "no digital microphone (pin config %#x)\n",
++		    acp_read_4(sc, ACP_PIN_CONFIG));
++		goto bad_hw;
++	}
++
++	msic = 1;
++	if (pci_alloc_msi(dev, &msic) == 0)
++		sc->irqid = 1;
++	sc->irq = bus_alloc_resource_any(dev, SYS_RES_IRQ, &sc->irqid,
++	    RF_ACTIVE | (sc->irqid == 0 ? RF_SHAREABLE : 0));
++	if (sc->irq == NULL || bus_setup_intr(dev, sc->irq,
++	    INTR_MPSAFE | INTR_TYPE_AV, NULL, acp_intr, sc, &sc->ih) != 0) {
++		device_printf(dev, "cannot set up interrupt\n");
++		goto bad_hw;
++	}
++
++	sc->pdm.io = sc->io;
++	sc->pdm.dev = device_add_child(dev, "pcm", DEVICE_UNIT_ANY);
++	if (sc->pdm.dev == NULL) {
++		device_printf(dev, "cannot add the pcm device\n");
++		goto bad_hw;
++	}
++	device_set_ivars(sc->pdm.dev, &sc->pdm);
++	bus_attach_children(dev);
++	return (0);
++
++bad_hw:
++	acp_deinit(sc);
++bad:
++	acp_release(sc);
++	return (ENXIO);
++}
++
++static int
++acp_detach(device_t dev)
++{
++	struct acp_softc *sc = device_get_softc(dev);
++	int error;
++
++	/* acp-pdm.c frees its channel on detach: no interrupt after it. */
++	if (sc->ih != NULL) {
++		bus_teardown_intr(dev, sc->irq, sc->ih);
++		sc->ih = NULL;
++	}
++	sc->pdm.intr_gone = true;
++	if ((error = bus_generic_detach(dev)) != 0)
++		return (error);
++	acp_deinit(sc);
++	acp_release(sc);
++	return (0);
++}
++
++static int
++acp_suspend(device_t dev)
++{
++	struct acp_softc *sc = device_get_softc(dev);
++	int error;
++
++	if ((error = bus_generic_suspend(dev)) != 0)
++		return (error);
++	acp_deinit(sc);
++	return (0);
++}
++
++static int
++acp_resume(device_t dev)
++{
++	struct acp_softc *sc = device_get_softc(dev);
++	int error;
++
++	if ((error = acp_init(sc)) != 0)
++		return (error);
++	return (bus_generic_resume(dev));
++}
++
++/*
++ * pci(4) gives an IOMMU tag only to its own children: the pcm child's DMA
++ * must use the ACP's tag.
++ */
++static bus_dma_tag_t
++acp_get_dma_tag(device_t dev, device_t child)
++{
++	return (bus_get_dma_tag(dev));
++}
++
++static device_method_t acp_methods[] = {
++	DEVMETHOD(device_probe,		acp_probe),
++	DEVMETHOD(device_attach,	acp_attach),
++	DEVMETHOD(device_detach,	acp_detach),
++	DEVMETHOD(device_suspend,	acp_suspend),
++	DEVMETHOD(device_resume,	acp_resume),
++	DEVMETHOD(bus_get_dma_tag,	acp_get_dma_tag),
++	DEVMETHOD_END
++};
++
++static driver_t acp_driver = {
++	"acp",
++	acp_methods,
++	sizeof(struct acp_softc),
++};
++
++/*
++ * Registered last, so kldunload removes it first: acp_pdm_detach() refuses
++ * until acp_detach() has torn down the interrupt.
++ */
++DRIVER_MODULE_ORDERED(snd_acp, pci, acp_driver, NULL, NULL, SI_ORDER_ANY);
++PCI_PNP_INFO(acp_ids);
++MODULE_DEPEND(snd_acp, sound, 1, 1, 1);
++MODULE_DEPEND(snd_acp, acpi, 1, 1, 1);
++MODULE_VERSION(snd_acp, 1);
+diff --git a/sys/dev/sound/pci/acp/acp.h b/sys/dev/sound/pci/acp/acp.h
+new file mode 100644
+index 000000000000..3c478901aec2
+--- /dev/null
++++ b/sys/dev/sound/pci/acp/acp.h
+@@ -0,0 +1,120 @@
++/*-
++ * SPDX-License-Identifier: BSD-2-Clause
++ *
++ * Copyright (c) 2026 Vladimir Kondratyev <wulf@FreeBSD.org>
++ * Copyright (c) 2026 Olivier Cochard <olivier@FreeBSD.org>
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
++ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
++ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
++ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
++ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
++ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
++ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
++ * SUCH DAMAGE.
++ */
++
++/*
++ * AMD Audio Coprocessor (ACP): registers and the state shared between the
++ * PCI driver, acp.c, and the PDM capture driver, acp-pdm.c.
 + */
 +
 +#ifndef _DEV_SOUND_PCI_ACP_ACP_H_
@@ -689,6 +1391,7 @@ index 000000000000..7a099764d234
 +#define	ACP_ZSC_DSP_CTRL			0x1014
 +#define	ACP_PGFSM_CONTROL			0x1024
 +#define	ACP_PGFSM_STATUS			0x1028
++#define	ACP_CLKMUX_SEL				0x102C
 +#define	ACP_PIN_CONFIG				0x1440
 +#define	ACP_EXTERNAL_INTR_ENB			0x1A00
 +#define	ACP_EXTERNAL_INTR_CNTL			0x1A04
@@ -756,481 +1459,49 @@ index 000000000000..7a099764d234
 +	device_t		dev;	/* the pcm child */
 +	struct resource		*io;
 +	void			(*ih)(struct acp_pdm_pcminfo *);
-+	bool			intr_gone;
 +	struct mtx		lock;
 +	struct acp_pdm_chinfo	rch;
 +	bus_dma_tag_t		dmat;
 +	unsigned int		gain;
++	bool			intr_gone;
 +};
 +
 +#endif /* _DEV_SOUND_PCI_ACP_ACP_H_ */
-diff --git a/sys/dev/sound/pci/acp/acp70.c b/sys/dev/sound/pci/acp/acp70.c
-new file mode 100644
-index 000000000000..b4aa13f477a5
---- /dev/null
-+++ b/sys/dev/sound/pci/acp/acp70.c
-@@ -0,0 +1,411 @@
-+/*-
-+ * SPDX-License-Identifier: BSD-2-Clause
-+ *
-+ * Copyright (c) 2026 Vladimir Kondratyev <wulf@FreeBSD.org>
-+ * Copyright (c) 2026 Olivier Cochard <olivier@FreeBSD.org>
-+ *
-+ * Redistribution and use in source and binary forms, with or without
-+ * modification, are permitted provided that the following conditions
-+ * are met:
-+ * 1. Redistributions of source code must retain the above copyright
-+ *    notice, this list of conditions and the following disclaimer.
-+ * 2. Redistributions in binary form must reproduce the above copyright
-+ *    notice, this list of conditions and the following disclaimer in the
-+ *    documentation and/or other materials provided with the distribution.
-+ *
-+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
-+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
-+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
-+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
-+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
-+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
-+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
-+ * SUCH DAMAGE.
-+ */
-+
-+/*
-+ * AMD Audio Coprocessor 7.x: power, reset and interrupt of the PCI
-+ * function, and a pcm child (acp-pdm.c) for the digital microphones.
-+ * The register programming follows the Linux driver in sound/soc/amd/ps.
-+ */
-+
-+#include <sys/param.h>
-+#include <sys/bus.h>
-+#include <sys/kernel.h>
-+#include <sys/lock.h>
-+#include <sys/module.h>
-+#include <sys/mutex.h>
-+#include <sys/rman.h>
-+#include <sys/uuid.h>
-+
-+#include <machine/bus.h>
-+
-+#include <contrib/dev/acpica/include/acpi.h>
-+#include <dev/acpica/acpivar.h>
-+
-+#include <dev/pci/pcireg.h>
-+#include <dev/pci/pcivar.h>
-+
-+#include <dev/sound/pci/acp/acp.h>
-+
-+#define	ACP70_PGFSM_CNTL_POWER_ON_MASK	0x1F
-+#define	ACP70_PGFSM_STATUS_MASK		0xFF
-+#define	ACP70_TIMEOUT			400	/* polls of 5 us */
-+#define	ACP70_DMIC_ADDR			0x02	/* _ADR of the DMIC node */
-+#define	ACP70_DMIC_DEV			0x02	/* acp-audio-device-type */
-+
-+struct acp70_softc {
-+	struct acp_pdm_pcminfo	pdm;
-+	device_t		dev;
-+	struct resource		*io;
-+	int			ioid;
-+	struct resource		*irq;
-+	int			irqid;
-+	void			*ih;
-+};
-+
-+/* "Device Properties UUID for _DSD", daffd814-6eba-4d8c-8a91-bc9bbf4aa301 */
-+static const struct uuid acp70_dsd_uuid = {
-+	0xdaffd814, 0x6eba, 0x4d8c, 0x8a, 0x91,
-+	{ 0xbc, 0x9b, 0xbf, 0x4a, 0xa3, 0x01 }
-+};
-+
-+static void
-+acp70_intr(void *arg)
-+{
-+	struct acp70_softc *sc = arg;
-+
-+	if ((acp_read_4(sc, ACP_EXTERNAL_INTR_STAT) &
-+	    (1U << PDM_DMA_STAT)) == 0)
-+		return;
-+	acp_write_4(sc, ACP_EXTERNAL_INTR_STAT, 1U << PDM_DMA_STAT);
-+	if (sc->pdm.ih != NULL)
-+		sc->pdm.ih(&sc->pdm);
-+}
-+
-+/* Wait until (register & mask) == want; 0 on success. */
-+static int
-+acp70_poll(struct acp70_softc *sc, bus_size_t reg, uint32_t mask,
-+    uint32_t want)
-+{
-+	int retries;
-+
-+	for (retries = 0; retries < ACP70_TIMEOUT; retries++) {
-+		if ((acp_read_4(sc, reg) & mask) == want)
-+			return (0);
-+		DELAY(5);
-+	}
-+	return (ETIMEDOUT);
-+}
-+
-+static int
-+acp70_reset(struct acp70_softc *sc)
-+{
-+	int retries;
-+
-+	acp_write_4(sc, ACP_SOFT_RESET, 1);
-+	for (retries = 0; (acp_read_4(sc, ACP_SOFT_RESET) &
-+	    ACP_SOFT_RESET_SOFTRESET_AUDDONE_MASK) == 0; retries++) {
-+		if (retries == ACP70_TIMEOUT)
-+			return (ETIMEDOUT);
-+		DELAY(5);
-+	}
-+	acp_write_4(sc, ACP_SOFT_RESET, 0);
-+	return (acp70_poll(sc, ACP_SOFT_RESET, 0xffffffff, 0));
-+}
-+
-+static int
-+acp70_init(struct acp70_softc *sc)
-+{
-+	uint32_t st;
-+
-+	st = acp_read_4(sc, ACP_PGFSM_STATUS);
-+	if (st != 0) {
-+		if ((st & ACP70_PGFSM_STATUS_MASK) != 0)
-+			acp_write_4(sc, ACP_PGFSM_CONTROL,
-+			    ACP70_PGFSM_CNTL_POWER_ON_MASK);
-+		if (acp70_poll(sc, ACP_PGFSM_STATUS, 0xffffffff, 0) != 0) {
-+			device_printf(sc->dev, "power on failed (status %#x)\n",
-+			    acp_read_4(sc, ACP_PGFSM_STATUS));
-+			return (ETIMEDOUT);
-+		}
-+	}
-+	acp_write_4(sc, ACP_CONTROL, 0x01);
-+	if (acp70_reset(sc) != 0) {
-+		device_printf(sc->dev, "reset failed\n");
-+		return (ETIMEDOUT);
-+	}
-+	acp_write_4(sc, ACP_ZSC_DSP_CTRL, 0);
-+	/* Only the PDM source, which acp-pdm.c enables while it records. */
-+	acp_write_4(sc, ACP_EXTERNAL_INTR_STAT, ACP_EXT_INTR_STAT_CLEAR_MASK);
-+	acp_write_4(sc, ACP_EXTERNAL_INTR_CNTL, 0);
-+	acp_write_4(sc, ACP_EXTERNAL_INTR_ENB, 0x01);
-+	return (0);
-+}
-+
-+static void
-+acp70_deinit(struct acp70_softc *sc)
-+{
-+	acp_write_4(sc, ACP_EXTERNAL_INTR_STAT, ACP_EXT_INTR_STAT_CLEAR_MASK);
-+	acp_write_4(sc, ACP_EXTERNAL_INTR_CNTL, 0);
-+	acp_write_4(sc, ACP_EXTERNAL_INTR_ENB, 0);
-+	if (acp70_reset(sc) != 0)
-+		device_printf(sc->dev, "reset failed\n");
-+	acp_write_4(sc, ACP_ZSC_DSP_CTRL, 0x01);
-+}
-+
-+/* The integer _DSD property propname of handle; 0 on success. */
-+static int
-+acp70_get_dsd_int(ACPI_HANDLE handle, const char *propname, UINT64 *value)
-+{
-+	ACPI_BUFFER buf = { ACPI_ALLOCATE_BUFFER, NULL };
-+	ACPI_OBJECT *dsd, *uuid, *props, *pkg;
-+	int error;
-+	UINT32 i;
-+
-+	if (ACPI_FAILURE(AcpiEvaluateObject(handle, "_DSD", NULL, &buf)))
-+		return (ENOENT);
-+	error = ENOENT;
-+	dsd = buf.Pointer;
-+	if (dsd->Type != ACPI_TYPE_PACKAGE)
-+		goto out;
-+	/* Pairs of a UUID and a package: find the device properties. */
-+	props = NULL;
-+	for (i = 0; i + 1 < dsd->Package.Count; i += 2) {
-+		uuid = &dsd->Package.Elements[i];
-+		if (uuid->Type == ACPI_TYPE_BUFFER &&
-+		    uuid->Buffer.Length == sizeof(acp70_dsd_uuid) &&
-+		    memcmp(uuid->Buffer.Pointer, &acp70_dsd_uuid,
-+		    sizeof(acp70_dsd_uuid)) == 0 &&
-+		    dsd->Package.Elements[i + 1].Type == ACPI_TYPE_PACKAGE) {
-+			props = &dsd->Package.Elements[i + 1];
-+			break;
-+		}
-+	}
-+	if (props == NULL)
-+		goto out;
-+	for (i = 0; i < props->Package.Count; i++) {
-+		pkg = &props->Package.Elements[i];
-+		if (pkg->Type != ACPI_TYPE_PACKAGE || pkg->Package.Count != 2 ||
-+		    pkg->Package.Elements[0].Type != ACPI_TYPE_STRING ||
-+		    strcmp(pkg->Package.Elements[0].String.Pointer,
-+		    propname) != 0)
-+			continue;
-+		if (pkg->Package.Elements[1].Type == ACPI_TYPE_INTEGER) {
-+			*value = pkg->Package.Elements[1].Integer.Value;
-+			error = 0;
-+		}
-+		break;
-+	}
-+out:
-+	AcpiOsFree(buf.Pointer);
-+	return (error);
-+}
-+
-+static ACPI_STATUS
-+acp70_find_dmic_node(ACPI_HANDLE handle, UINT32 level, void *context,
-+    void **retval)
-+{
-+	UINT32 adr;
-+
-+	if (ACPI_FAILURE(acpi_GetInteger(handle, "_ADR", &adr)) ||
-+	    adr != ACP70_DMIC_ADDR)
-+		return (AE_OK);
-+	*retval = handle;
-+	return (AE_CTRL_TERMINATE);
-+}
-+
-+/*
-+ * As Linux: the pin configuration routes the PDM interface, the DMIC node
-+ * below the ACP says it is one, and _WOV, when present, is not 0.
-+ */
-+static bool
-+acp70_has_dmic(struct acp70_softc *sc)
-+{
-+	ACPI_HANDLE h, dmic = NULL;
-+	UINT64 type;
-+	UINT32 wov;
-+
-+	switch (acp_read_4(sc, ACP_PIN_CONFIG)) {
-+	case 4: case 5: case 6: case 7: case 8: case 10: case 11: case 12:
-+	case 13: case 14: case 17: case 18: case 19: case 20:
-+		break;
-+	default:
-+		return (false);
-+	}
-+	if ((h = acpi_get_handle(sc->dev)) == NULL)
-+		return (false);
-+	if (ACPI_FAILURE(AcpiWalkNamespace(ACPI_TYPE_DEVICE, h, 1,
-+	    acp70_find_dmic_node, NULL, NULL, &dmic)) || dmic == NULL)
-+		return (false);
-+	if (acp70_get_dsd_int(dmic, "acp-audio-device-type", &type) != 0 ||
-+	    type != ACP70_DMIC_DEV)
-+		return (false);
-+	if (ACPI_SUCCESS(acpi_GetInteger(h, "_WOV", &wov)) && wov == 0)
-+		return (false);
-+	return (true);
-+}
-+
-+static const struct pci_device_table acp70_ids[] = {
-+	{ PCI_DEV(0x1022, 0x15e2),
-+	  PCI_DESCR("AMD ACP 7.x Audio Coprocessor") },
-+};
-+
-+static int
-+acp70_probe(device_t dev)
-+{
-+	const struct pci_device_table *tbl;
-+
-+	tbl = PCI_MATCH(dev, acp70_ids);
-+	if (tbl == NULL)
-+		return (ENXIO);
-+	/* Not in acp70_ids[]: pci(4) gives devmatch(8) no revid to match. */
-+	switch (pci_get_revid(dev)) {
-+	case 0x70:
-+	case 0x71:
-+	case 0x72:
-+		break;
-+	default:
-+		return (ENXIO);
-+	}
-+	device_set_desc(dev, tbl->descr);
-+	return (BUS_PROBE_DEFAULT);
-+}
-+
-+static void
-+acp70_release(struct acp70_softc *sc)
-+{
-+	if (sc->ih != NULL)
-+		bus_teardown_intr(sc->dev, sc->irq, sc->ih);
-+	if (sc->irq != NULL)
-+		bus_release_resource(sc->dev, SYS_RES_IRQ, sc->irqid, sc->irq);
-+	if (sc->irqid != 0)
-+		pci_release_msi(sc->dev);
-+	if (sc->io != NULL)
-+		bus_release_resource(sc->dev, SYS_RES_MEMORY, sc->ioid, sc->io);
-+}
-+
-+static int
-+acp70_attach(device_t dev)
-+{
-+	struct acp70_softc *sc = device_get_softc(dev);
-+	int msic;
-+
-+	sc->dev = dev;
-+	pci_enable_busmaster(dev);
-+
-+	sc->ioid = PCIR_BAR(0);
-+	sc->io = bus_alloc_resource_any(dev, SYS_RES_MEMORY, &sc->ioid,
-+	    RF_ACTIVE);
-+	if (sc->io == NULL) {
-+		device_printf(dev, "cannot map registers\n");
-+		return (ENXIO);
-+	}
-+	/* The highest access is the last page table entry of the ring. */
-+	if (rman_get_size(sc->io) < ACP_SCRATCH_REG_0 +
-+	    ACP_PDM_BUFSZ / PAGE_SIZE * 8) {
-+		device_printf(dev, "register window too small\n");
-+		goto bad;
-+	}
-+	if (acp70_init(sc) != 0)
-+		goto bad;
-+	if (!acp70_has_dmic(sc)) {
-+		device_printf(dev, "no digital microphone (pin config %#x)\n",
-+		    acp_read_4(sc, ACP_PIN_CONFIG));
-+		goto bad_hw;
-+	}
-+
-+	msic = 1;
-+	if (pci_alloc_msi(dev, &msic) == 0)
-+		sc->irqid = 1;
-+	sc->irq = bus_alloc_resource_any(dev, SYS_RES_IRQ, &sc->irqid,
-+	    RF_ACTIVE | (sc->irqid == 0 ? RF_SHAREABLE : 0));
-+	if (sc->irq == NULL || bus_setup_intr(dev, sc->irq,
-+	    INTR_MPSAFE | INTR_TYPE_AV, NULL, acp70_intr, sc, &sc->ih) != 0) {
-+		device_printf(dev, "cannot set up interrupt\n");
-+		goto bad_hw;
-+	}
-+
-+	sc->pdm.io = sc->io;
-+	sc->pdm.dev = device_add_child(dev, "pcm", DEVICE_UNIT_ANY);
-+	if (sc->pdm.dev == NULL) {
-+		device_printf(dev, "cannot add the pcm device\n");
-+		goto bad_hw;
-+	}
-+	device_set_ivars(sc->pdm.dev, &sc->pdm);
-+	bus_attach_children(dev);
-+	return (0);
-+
-+bad_hw:
-+	acp70_deinit(sc);
-+bad:
-+	acp70_release(sc);
-+	return (ENXIO);
-+}
-+
-+static int
-+acp70_detach(device_t dev)
-+{
-+	struct acp70_softc *sc = device_get_softc(dev);
-+	int error;
-+
-+	/* acp-pdm.c frees its channel on detach: no interrupt after it. */
-+	if (sc->ih != NULL) {
-+		bus_teardown_intr(dev, sc->irq, sc->ih);
-+		sc->ih = NULL;
-+	}
-+	sc->pdm.intr_gone = true;
-+	if ((error = bus_generic_detach(dev)) != 0)
-+		return (error);
-+	acp70_deinit(sc);
-+	acp70_release(sc);
-+	return (0);
-+}
-+
-+static int
-+acp70_suspend(device_t dev)
-+{
-+	struct acp70_softc *sc = device_get_softc(dev);
-+	int error;
-+
-+	if ((error = bus_generic_suspend(dev)) != 0)
-+		return (error);
-+	acp70_deinit(sc);
-+	return (0);
-+}
-+
-+static int
-+acp70_resume(device_t dev)
-+{
-+	struct acp70_softc *sc = device_get_softc(dev);
-+	int error;
-+
-+	if ((error = acp70_init(sc)) != 0)
-+		return (error);
-+	return (bus_generic_resume(dev));
-+}
-+
-+static device_method_t acp70_methods[] = {
-+	DEVMETHOD(device_probe,		acp70_probe),
-+	DEVMETHOD(device_attach,	acp70_attach),
-+	DEVMETHOD(device_detach,	acp70_detach),
-+	DEVMETHOD(device_suspend,	acp70_suspend),
-+	DEVMETHOD(device_resume,	acp70_resume),
-+	DEVMETHOD(bus_get_dma_tag,	bus_generic_get_dma_tag),
-+	DEVMETHOD_END
-+};
-+
-+static driver_t acp70_driver = {
-+	"acp",
-+	acp70_methods,
-+	sizeof(struct acp70_softc),
-+};
-+
-+DRIVER_MODULE(snd_acp70, pci, acp70_driver, 0, 0);
-+PCI_PNP_INFO(acp70_ids);
-+MODULE_DEPEND(snd_acp70, snd_acp_pdm, 1, 1, 1);
-+MODULE_DEPEND(snd_acp70, acpi, 1, 1, 1);
-+MODULE_VERSION(snd_acp70, 1);
 diff --git a/sys/modules/sound/driver/Makefile b/sys/modules/sound/driver/Makefile
-index 1440dc5bd9e2..b98b8eafeca0 100644
+index d2c783eed1bb..94c0dc8be580 100644
 --- a/sys/modules/sound/driver/Makefile
 +++ b/sys/modules/sound/driver/Makefile
-@@ -18,6 +18,10 @@ _maestro3=	maestro3
- SUBDIR+=	cmi
+@@ -15,7 +15,7 @@ _maestro3=	maestro3
  .endif
  
-+.if ${MACHINE_CPUARCH} == "amd64"
-+SUBDIR+=	acp_pdm acp70
-+.endif
-+
- .if ${MACHINE_CPUARCH} == "powerpc"
- SUBDIR+=	ai2s davbus
+ .if ${MACHINE_CPUARCH} == "amd64"
+-SUBDIR+=	cmi cs35l54
++SUBDIR+=	acp cmi cs35l54
  .endif
-diff --git a/sys/modules/sound/driver/acp70/Makefile b/sys/modules/sound/driver/acp70/Makefile
+ 
+ .if ${MACHINE_CPUARCH} == "powerpc"
+diff --git a/sys/modules/sound/driver/acp/Makefile b/sys/modules/sound/driver/acp/Makefile
 new file mode 100644
-index 000000000000..9bdca727688d
+index 000000000000..6bf7ca4de66f
 --- /dev/null
-+++ b/sys/modules/sound/driver/acp70/Makefile
-@@ -0,0 +1,7 @@
++++ b/sys/modules/sound/driver/acp/Makefile
+@@ -0,0 +1,8 @@
 +.PATH: ${SRCTOP}/sys/dev/sound/pci/acp
 +
-+KMOD=	snd_acp70
++KMOD=	snd_acp
 +SRCS=	device_if.h bus_if.h pci_if.h acpi_if.h opt_acpi.h
-+SRCS+=	acp70.c
-+
-+.include <bsd.kmod.mk>
-diff --git a/sys/modules/sound/driver/acp_pdm/Makefile b/sys/modules/sound/driver/acp_pdm/Makefile
-new file mode 100644
-index 000000000000..07e0543467a4
---- /dev/null
-+++ b/sys/modules/sound/driver/acp_pdm/Makefile
-@@ -0,0 +1,7 @@
-+.PATH: ${SRCTOP}/sys/dev/sound/pci/acp
-+
-+KMOD=	snd_acp_pdm
-+SRCS=	device_if.h bus_if.h channel_if.h mixer_if.h
-+SRCS+=	acp-pdm.c
++SRCS+=	channel_if.h mixer_if.h
++SRCS+=	acp.c acp-pdm.c
 +
 +.include <bsd.kmod.mk>
 -- 
 2.56.1
 
 
-From e6db85ff96651ed5ae039903ecbca47345cd1557 Mon Sep 17 00:00:00 2001
+From 01166de58bbf472fbbab8a6adb5326aa0dde3759 Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 26 Nov 2026 20:59:30 +0100
-Subject: [PATCH 2/3] snd_acp_pdm: Mute the start burst and remove the DC
- offset
+Subject: [PATCH 2/3] snd_acp: Mute the start burst and remove the DC offset
 
 The PDM microphones start each recording with about 60 ms of
 full-scale noise, then carry a DC offset (-22 dBFS on channel 0 of an
@@ -1242,16 +1513,16 @@ set.
 Reviewed by:	christos, wulf
 Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/124
 ---
- share/man/man4/snd_acp70.4      |  6 ++++
+ share/man/man4/snd_acp.4        |  6 ++++
  sys/dev/sound/pci/acp/acp-pdm.c | 54 +++++++++++++++++++++++++++++++++
  sys/dev/sound/pci/acp/acp.h     |  3 ++
  3 files changed, 63 insertions(+)
 
-diff --git a/share/man/man4/snd_acp70.4 b/share/man/man4/snd_acp70.4
-index f296a3e0c68f..e2cb3fdce261 100644
---- a/share/man/man4/snd_acp70.4
-+++ b/share/man/man4/snd_acp70.4
-@@ -59,6 +59,12 @@ It provides one recording channel, stereo, 32-bit signed little-endian
+diff --git a/share/man/man4/snd_acp.4 b/share/man/man4/snd_acp.4
+index f08667749b17..0d070c38e62d 100644
+--- a/share/man/man4/snd_acp.4
++++ b/share/man/man4/snd_acp.4
+@@ -55,6 +55,12 @@ It provides one recording channel, stereo, 32-bit signed little-endian
  samples at 48 kHz; the
  .Xr sound 4
  feeders convert to other formats and rates.
@@ -1265,7 +1536,7 @@ index f296a3e0c68f..e2cb3fdce261 100644
  The
  .Xr mixer 8
 diff --git a/sys/dev/sound/pci/acp/acp-pdm.c b/sys/dev/sound/pci/acp/acp-pdm.c
-index 9696315cb284..08acd39e54a5 100644
+index 83b7db4af3e8..f09d3700edec 100644
 --- a/sys/dev/sound/pci/acp/acp-pdm.c
 +++ b/sys/dev/sound/pci/acp/acp-pdm.c
 @@ -46,6 +46,9 @@
@@ -1287,7 +1558,7 @@ index 9696315cb284..08acd39e54a5 100644
  	acp_write_4(scp, ACP_WOV_PDM_ENABLE, ACP_PDM_ENABLE);
  	acp_write_4(scp, ACP_WOV_PDM_DMA_ENABLE, 0x01);
  	ch->run = true;
-@@ -275,6 +280,54 @@ acp_pdm_chan_trigger(kobj_t obj, void *data, int go)
+@@ -279,6 +284,54 @@ acp_pdm_chan_trigger(kobj_t obj, void *data, int go)
  	return (error);
  }
  
@@ -1327,7 +1598,7 @@ index 9696315cb284..08acd39e54a5 100644
 +		}
 +		/* From the first sample kept, even past an overrun. */
 +		if (!ch->dc_set[c]) {
-+			ch->dc[c] = (int64_t)*p << ACP_PDM_DC_SHIFT;
++			ch->dc[c] = (int64_t)*p * (1 << ACP_PDM_DC_SHIFT);
 +			ch->dc_set[c] = true;
 +		}
 +		if (!filter)
@@ -1342,7 +1613,7 @@ index 9696315cb284..08acd39e54a5 100644
  /*
   * The ACP counts every byte its PDM DMA writes, and the DMA restarts at the
   * start of the ring on START: the pointer is the count since START, modulo
-@@ -289,6 +342,7 @@ acp_pdm_chan_getptr(kobj_t obj, void *data)
+@@ -293,6 +346,7 @@ acp_pdm_chan_getptr(kobj_t obj, void *data)
  
  	mtx_lock(&scp->lock);
  	pos = (acp_pdm_get_byte_count(scp) - ch->start_bytecnt) & ~7ULL;
@@ -1351,28 +1622,30 @@ index 9696315cb284..08acd39e54a5 100644
  	return ((uint32_t)(pos % ch->buffer->bufsize));
  }
 diff --git a/sys/dev/sound/pci/acp/acp.h b/sys/dev/sound/pci/acp/acp.h
-index 7a099764d234..d9ad8afd3493 100644
+index 3c478901aec2..6f050addca75 100644
 --- a/sys/dev/sound/pci/acp/acp.h
 +++ b/sys/dev/sound/pci/acp/acp.h
-@@ -95,6 +95,9 @@ struct acp_pdm_chinfo {
+@@ -96,9 +96,12 @@ struct acp_pdm_chinfo {
  	struct pcm_channel	*channel;
  	struct acp_pdm_pcminfo	*parent;
  	uint64_t		start_bytecnt;
 +	uint64_t		hpos;	/* bytes since start, processed */
 +	int64_t			dc[2];	/* DC estimate per channel, Q10 */
-+	bool			dc_set[2];	/* dc[] seeded */
  	uint32_t		blksz;
  	bool			run;
  	bool			resume;	/* was running at suspend */
++	bool			dc_set[2];	/* dc[] seeded */
+ };
+ 
+ /*
 -- 
 2.56.1
 
 
-From 2d5a8b2ff50f7948778bbc477e07675ebecd4b69 Mon Sep 17 00:00:00 2001
+From 6ab1a79fe8cf8d696957b4dd50d684b913663712 Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 26 Nov 2026 21:00:06 +0100
-Subject: [PATCH 3/3] snd_acp_pdm: Set the microphone gain with the recording
- level
+Subject: [PATCH 3/3] snd_acp: Set the microphone gain with the recording level
 
 The PDM block has a 2-bit gain, bits 4:3 of ACP_WOV_MISC_CTRL, that the
 igain control set.  Each step is 6 dB: a 440 Hz tone recorded at -85,
@@ -1386,16 +1659,16 @@ also sets to mute, silences the samples: the lowest gain still records.
 Reviewed by:	christos, wulf
 Pull Request:	https://ron-dev.freebsd.org/FreeBSD/src/pulls/124
 ---
- share/man/man4/snd_acp70.4      | 11 +++++---
+ share/man/man4/snd_acp.4        | 11 +++++---
  sys/dev/sound/pci/acp/acp-pdm.c | 49 ++++++++++++++++++++++++---------
  sys/dev/sound/pci/acp/acp.h     |  1 +
  3 files changed, 44 insertions(+), 17 deletions(-)
 
-diff --git a/share/man/man4/snd_acp70.4 b/share/man/man4/snd_acp70.4
-index e2cb3fdce261..05312c90f49d 100644
---- a/share/man/man4/snd_acp70.4
-+++ b/share/man/man4/snd_acp70.4
-@@ -68,10 +68,13 @@ with a full-scale burst.
+diff --git a/share/man/man4/snd_acp.4 b/share/man/man4/snd_acp.4
+index 0d070c38e62d..592d5f560ff2 100644
+--- a/share/man/man4/snd_acp.4
++++ b/share/man/man4/snd_acp.4
+@@ -64,10 +64,13 @@ with a full-scale burst.
  .Pp
  The
  .Xr mixer 8
@@ -1411,10 +1684,10 @@ index e2cb3fdce261..05312c90f49d 100644
 +.Cm rec ,
 +silences the recording.
  .Pp
- The driver attaches only when the firmware reports digital microphones:
- the ACP pin configuration must route the PDM interface, the ACPI node at
+ The driver attaches only when the firmware reports digital microphones.
+ The ACP pin configuration must route the PDM interface, and the ACPI
 diff --git a/sys/dev/sound/pci/acp/acp-pdm.c b/sys/dev/sound/pci/acp/acp-pdm.c
-index 08acd39e54a5..28dd206c665e 100644
+index f09d3700edec..b43eef9859b5 100644
 --- a/sys/dev/sound/pci/acp/acp-pdm.c
 +++ b/sys/dev/sound/pci/acp/acp-pdm.c
 @@ -177,13 +177,17 @@ acp_pdm_intr(struct acp_pdm_pcminfo *scp)
@@ -1464,7 +1737,7 @@ index 08acd39e54a5..28dd206c665e 100644
 +		/* The offset scales with the gain: keep the filter settled. */
 +		for (c = 0; c < 2; c++)
 +			ch->dc[c] = gain > scp->gain ?
-+			    ch->dc[c] << (gain - scp->gain) :
++			    ch->dc[c] * (1 << (gain - scp->gain)) :
 +			    ch->dc[c] >> (scp->gain - gain);
 +	}
 +	scp->gain = gain;
@@ -1489,7 +1762,7 @@ index 08acd39e54a5..28dd206c665e 100644
  	KOBJMETHOD_END
  };
  MIXER_DECLARE(acp_pdm_mixer);
-@@ -302,7 +327,7 @@ acp_pdm_rec_process(struct acp_pdm_pcminfo *scp, struct acp_pdm_chinfo *ch,
+@@ -306,7 +331,7 @@ acp_pdm_rec_process(struct acp_pdm_pcminfo *scp, struct acp_pdm_chinfo *ch,
  	filter = (pcm_getflags(scp->dev) & SD_F_BITPERFECT) == 0;
  	if (end - ch->hpos > b->bufsize)
  		ch->hpos = end - b->bufsize;	/* overrun */
@@ -1498,7 +1771,7 @@ index 08acd39e54a5..28dd206c665e 100644
  		ch->hpos = end;
  	if (ch->hpos == end)
  		return;
-@@ -310,7 +335,7 @@ acp_pdm_rec_process(struct acp_pdm_pcminfo *scp, struct acp_pdm_chinfo *ch,
+@@ -314,7 +339,7 @@ acp_pdm_rec_process(struct acp_pdm_pcminfo *scp, struct acp_pdm_chinfo *ch,
  	for (k = ch->hpos; k < end; k += 4) {
  		p = &s[(k % b->bufsize) / 4];
  		c = (k / 4) & 1;
@@ -1507,7 +1780,7 @@ index 08acd39e54a5..28dd206c665e 100644
  			*p = 0;
  			continue;
  		}
-@@ -378,7 +403,6 @@ static int
+@@ -382,7 +407,6 @@ static int
  acp_pdm_attach(device_t dev)
  {
  	struct acp_pdm_pcminfo *scp = device_get_ivars(dev);
@@ -1515,7 +1788,7 @@ index 08acd39e54a5..28dd206c665e 100644
  	char status[SND_STATUSLEN];
  
  	mtx_init(&scp->lock, device_get_nameunit(dev), "snd_acp_pdm", MTX_DEF);
-@@ -392,12 +416,11 @@ acp_pdm_attach(device_t dev)
+@@ -396,12 +420,11 @@ acp_pdm_attach(device_t dev)
  
  	/* The PCI driver's interrupt handler, not snd_setup_intr(). */
  	pcm_setflags(dev, pcm_getflags(dev) | SD_F_MPSAFE);
@@ -1530,13 +1803,13 @@ index 08acd39e54a5..28dd206c665e 100644
  		device_printf(dev, "cannot add the recording channel\n");
  		goto bad;
 diff --git a/sys/dev/sound/pci/acp/acp.h b/sys/dev/sound/pci/acp/acp.h
-index d9ad8afd3493..1e5a47a4fd64 100644
+index 6f050addca75..8cdeb5265048 100644
 --- a/sys/dev/sound/pci/acp/acp.h
 +++ b/sys/dev/sound/pci/acp/acp.h
-@@ -117,6 +117,7 @@ struct acp_pdm_pcminfo {
- 	struct acp_pdm_chinfo	rch;
+@@ -118,6 +118,7 @@ struct acp_pdm_pcminfo {
  	bus_dma_tag_t		dmat;
  	unsigned int		gain;
+ 	bool			intr_gone;
 +	bool			muted;	/* recording level 0 */
  };
  

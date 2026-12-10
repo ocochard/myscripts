@@ -1,24 +1,27 @@
-# snd_acp70: recording from the built-in microphones of an AMD laptop
+# snd_acp: recording from the built-in microphones of AMD laptops
 
 Patch: [snd_acp_dmic.patch](snd_acp_dmic.patch), three commits on FreeBSD
-main d0f0d64ff8e7, in review as
+main 74d47d9e98e1, in review as
 [#124](https://ron-dev.freebsd.org/FreeBSD/src/pulls/124):
 
 | Commit | Subject |
 |---|---|
-| 1aaddcbc7937 | snd_acp70: Add a driver for AMD ACP 7.x digital microphones |
-| e6db85ff9665 | snd_acp_pdm: Mute the start burst and remove the DC offset |
-| 2d5a8b2ff50f | snd_acp_pdm: Set the microphone gain with the recording level |
+| 6c42b5d771b1 | snd_acp: Add a driver for AMD ACP digital microphones |
+| 01166de58bbf | snd_acp: Mute the start burst and remove the DC offset |
+| 6ab1a79fe8cf | snd_acp: Set the microphone gain with the recording level |
 
 The capture part, `acp-pdm.c`, is Vladimir Kondratyev's (wulf) driver
 from [#136](https://ron-dev.freebsd.org/FreeBSD/src/pulls/136), written
-for ACP 6.x, with the fixes of section 3; the first commit carries his
-`Co-authored-by:`. His ACP 6.x PCI drivers from #136 attach to the same
-capture driver after this lands.
+for ACP 6.x, with the fixes of section 3. The PCI part, `acp.c`, merges
+his ACP 6.x and 6.3 drivers from #136 with the ACP 7.x one into a single
+driver. The first commit carries his `Co-authored-by:`.
 
-Laptop: HP ZBook Ultra G1a (AMD Ryzen AI Max+ PRO 395, Strix Halo).
-Line numbers below are `sys/dev/sound/pci/acp/acp-pdm.c` and `acp70.c` in
-2d5a8b2ff50f. Raw data from Linux: [acp/](acp/).
+Machines: an HP ZBook Ultra G1a laptop (AMD Ryzen AI Max+ PRO 395,
+Strix Halo, ACP revision 0x70, two digital microphones), and two
+machines without microphones for the other generations: a Ryzen 7
+7735HS mini PC (revision 0x60) and a Ryzen 7 8845HS server (revision
+0x63). Line numbers below are `sys/dev/sound/pci/acp/acp.c` and
+`acp-pdm.c` in 6ab1a79fe8cf. Raw data from Linux: [acp/](acp/).
 
 ## 1. Background
 
@@ -33,14 +36,14 @@ step is called *decimation*.
 **The Audio Coprocessor (ACP).** On recent AMD processors the PDM
 microphones are not wired to the HDA codec (the Realtek ALC245 that
 drives the headphone jack) but to a separate block, the ACP, PCI device
-1022:15e2 (revision 0x70 on this laptop). The ACP contains a DSP, I2S
-and SoundWire links, and the PDM receiver. This driver uses only the
-PDM receiver and the ACP's DMA engine. The other three parts:
+1022:15e2. The ACP contains a DSP, I2S and SoundWire links, and the PDM
+receiver. This driver uses only the PDM receiver and the ACP's DMA
+engine. The other three parts:
 
 - **DSP** (digital signal processor): a small programmable audio
   processor, a Tensilica Xtensa core. Linux drives it with Sound Open
   Firmware (SOF, modules `snd_sof_amd_acp70` and `snd_sof_xtensa_dsp`;
-  loaded on Ubuntu but unused on this laptop, which takes the plain
+  loaded on Ubuntu but unused on the laptop, which takes the plain
   path). With its firmware it processes audio without waking the CPU:
   noise suppression and echo cancellation on the microphones, and wake
   on voice (listening for a keyword during sleep; that is what the ACPI
@@ -48,32 +51,44 @@ PDM receiver and the ACP's DMA engine. The other three parts:
   signal, and any processing runs on the CPU, in user space.
 - **I2S** (Inter-IC Sound): a simple serial bus that carries audio
   samples between chips. On other designs the ACP's I2S ports connect
-  an external codec, amplifiers, or the Bluetooth call audio. This
+  an external codec, amplifiers, or the Bluetooth call audio. The
   laptop's speakers and jack use the HDA codec and the CS35L54
   amplifiers on I2C instead.
 - **SoundWire**: a newer two-wire digital audio bus from the MIPI
   Alliance, which carries audio and control together. ACP 6.3 and 7.x
   have SoundWire controllers (Linux module `soundwire_amd`, loaded on
-  Ubuntu, nothing attached here).
+  Ubuntu, nothing attached on the laptop).
 
-On this laptop none of the three is needed for audio; the DSP's
-processing and wake on voice are the only features missing. Wake on
-voice is only useful once the laptop reaches deep sleep (S0i3), which
-FreeBSD does not do yet here, and noise suppression can run in user
-space. The DSP would need AMD's signed SOF firmware, the SOF message
-protocol and topology files: a much larger driver, not worth it now.
+None of the three is needed to record; the DSP's processing and wake on
+voice are the only features missing. Wake on voice is only useful once
+the laptop reaches deep sleep (S0i3), which FreeBSD does not do yet
+there, and noise suppression can run in user space. The DSP would need
+AMD's signed SOF firmware, the SOF message protocol and topology files:
+a much larger driver.
 
-**One PCI driver per ACP generation, one capture driver.** The PDM
-receiver and its DMA have the same registers on ACP 6.x, 6.3 and 7.x
-(Linux drives 6.3 and 7.x with one PDM file, `sound/soc/amd/ps/ps-pdm-dma.c`).
-What differs is the power-up, the interrupt registers besides PDM, and
-how the firmware says microphones are wired. So the work is split in
-two drivers, joined by the structure `acp_pdm_pcminfo` in `acp.h`:
+**ACP generations.** Every ACP since Raven has the PCI ID 1022:15e2; the
+PCI revision tells the generation. This driver supports three, the ones
+Linux drives with a PDM path:
+
+| Generation | Revisions | Processors | Linux driver |
+|---|---|---|---|
+| ACP 6.x | 0x60, 0x6f | Ryzen 6000 and 7035 (Rembrandt) | `sound/soc/amd/yc` |
+| ACP 6.3 | 0x63 | Ryzen 7040 and 8040 (Phoenix, Hawk Point) | `sound/soc/amd/ps` |
+| ACP 7.x | 0x70 to 0x72 | Ryzen AI Max (Strix Halo) | `sound/soc/amd/ps` |
+
+The PDM receiver and its DMA have the same registers on all three. What
+differs is a few writes at power-up and power-down, which pin
+configurations route the PDM interface, and how the firmware says that
+microphones are wired.
+
+**One PCI driver, one capture driver.** The work is split in two
+drivers in one module, `snd_acp.ko`, joined by the structure
+`acp_pdm_pcminfo` in `acp.h`:
 
 ```mermaid
 flowchart TB
-  PCI["pci3"] --> ACP70["acp0 (acp70.c, snd_acp70.ko)<br>power, reset, interrupt,<br>microphone detection"]
-  ACP70 -- "child device + acp_pdm_pcminfo<br>(registers, ih callback)" --> PCM["pcm6 (acp-pdm.c, snd_acp_pdm.ko)<br>channel, DMA ring, mixer"]
+  PCI["pci3"] --> ACP["acp0 (acp.c)<br>generation table, power, reset,<br>interrupt, microphone detection"]
+  ACP -- "child device + acp_pdm_pcminfo<br>(registers, ih callback, DMA tag)" --> PCM["pcm6 (acp-pdm.c)<br>channel, DMA ring, mixer"]
   PCM --> DSP["/dev/dsp6, /dev/mixer6"]
 ```
 
@@ -81,25 +96,36 @@ The parent owns the PCI function: it maps the registers, powers the
 ACP on, owns the interrupt and creates the `pcm` child. The child is an
 ordinary `pcm(4)` driver that uses the parent's registers through the
 shared structure; the parent's interrupt handler calls the child's
-`ih` callback on each PDM period (`acp70_intr()`, line 77).
+`ih` callback on each PDM block (`acp_intr()`, line 271).
 
 **DMA through a page table.** The ACP does not write to system memory
-by physical address directly. It writes to its own address space; an
-*address translation unit* (ATU) maps those addresses to system pages
-through a small page table that the driver fills, one entry per 4 KB
-page (`acp_pdm_start()`, line 119):
+by address directly. It writes to its own address space; an *address
+translation unit* (ATU) maps those addresses to system pages through a
+small page table that the driver fills, one entry per 4 KB page
+(`acp_pdm_start()`, line 119):
 
 ```mermaid
 flowchart LR
   MIC[2 digital microphones] -- PDM bits --> PDM[ACP PDM receiver<br>decimation]
   PDM -- 32-bit samples --> DMA[ACP DMA<br>ring at ACP address 0x04000000]
   DMA -- ATU + page table<br>16 entries at 0x10000 --> RAM[64 KB ring<br>in system memory]
-  DMA -- every 8 KB --> IRQ[MSI<br>ACP_EXTERNAL_INTR_STAT bit 16]
+  DMA -- every block --> IRQ[MSI<br>ACP_EXTERNAL_INTR_STAT bit 16]
   IRQ --> PCM["pcm(4): chn_intr()"]
   RAM --> PROC["acp_pdm_rec_process()<br>mute first 100 ms<br>DC high-pass"]
   PROC --> PCM
   PCM --> DSP[/dev/dsp6/]
 ```
+
+**DMA tags and the IOMMU.** A driver allocates DMA memory through a
+`bus_dma` *tag*, which it asks from its parent bus with
+`bus_get_dma_tag()`. The tag decides which address the device is given
+for a buffer. With an IOMMU translating DMA (`hw.iommu.dma=1`), each
+PCI device has its own I/O page table, and a buffer is usable only if
+it was mapped through that device's tag; any other address faults.
+pci(4) hands the IOMMU tag only to its direct children
+(`pci_get_dma_tag()` in `sys/dev/pci/pci.c`). The `pcm` child is a
+grandchild of pci, and the ACP does its DMA, so the ACP must give its
+child its own tag.
 
 **pcm(4) drivers.** FreeBSD's sound system does the format and rate
 conversion, mixing and the `/dev/dsp` interface. A hardware driver gives
@@ -117,7 +143,7 @@ alive after the channel is gone.
 
 **Power and reset.** Before use, the ACP is powered on through its
 power-gating state machine (`ACP_PGFSM_CONTROL`/`STATUS`) and reset
-(`ACP_SOFT_RESET`) (`acp70_init()`, line 121; `acp70_reset()`, line 105).
+(`ACP_SOFT_RESET`) (`acp_init()`, line 314; `acp_reset()`, line 298).
 
 **DC offset and high-pass filter.** A recording is a list of numbers
 that swing around zero. When the microphone's zero point is off, every
@@ -140,11 +166,15 @@ kernel does not use floating point, so `mean` is kept multiplied by
 1024 in a 64-bit integer and the division is a shift
 (`ACP_PDM_DC_SHIFT`, line 49).
 
-**How a driver module gets loaded.** At boot, `devmatch(8)` lists the
-devices that have no driver and loads the modules that declare their
-IDs with `MODULE_PNP_INFO` (`kldxref(8)` collects these declarations in
-`linker.hints`). `snd_acp70.ko` declares 1022:15e2; loading it loads
-`snd_acp_pdm.ko`, which it depends on.
+**How a driver module gets loaded and unloaded.** At boot,
+`devmatch(8)` lists the devices that have no driver and loads the
+modules that declare their IDs with `MODULE_PNP_INFO` (`kldxref(8)`
+collects these declarations in `linker.hints`). `snd_acp.ko` declares
+1022:15e2. One module file can register several drivers, one per
+`DRIVER_MODULE()`; `kldunload` removes them in the reverse order of
+their registration (`module_register_init()` in
+`sys/kern/kern_module.c` moves each one to the head of the file's
+list).
 
 ## 2. The problem
 
@@ -182,10 +212,9 @@ shows the sequence: power on and reset at probe; for a capture, the ATU
 and its page table, the PDM clock, decimation and ring, then enable;
 one interrupt per 8 KB.
 
-wulf's capture driver from #136, tried on this laptop with only its
-ACP 6.3 probe extended to revision 0x70, recorded at the right rate, so
-the PDM block is the same. It also showed six problems, which this
-patch fixes:
+wulf's drivers from #136, tried on the laptop with the ACP 6.3 probe
+extended to revision 0x70, recorded at the right rate, so the PDM block
+is the same. They also have nine problems, which this patch fixes:
 
 | # | Problem in #136 | Measured or read |
 |---|---|---|
@@ -195,36 +224,64 @@ patch fixes:
 | 4 | pcm(4) picked 512-byte blocks | measured: 750 interrupts/s |
 | 5 | `getptr` subtracted the start count only once bytes had arrived; the 64-bit counter was read in two halves without a retry | read |
 | 6 | `kldunload` panicked: the mixer callback took the lock of the channel `pcm_unregister()` had just freed | measured: page fault in `__mtx_lock_sleep()`, backtrace `acp_pdm_mixer_set` < `mixer_set` < `mixer_uninit` < `pcm_unregister` |
+| 7 | ACP 6.x read `AcpDmicConnected` from the ACPI node of the PCI bus (`device_get_parent(dev)`); Linux reads the ACP's own node | read |
+| 8 | ACP 6.x compared its laptop list with `strcmp()`; Linux's `DMI_MATCH` is a substring match, so `{ "LENOVO", "21D2" }` never matched a longer product name | read |
+| 9 | the four `kern_getenv()` strings of that comparison were never freed | read |
 
 ## 3. The fix
 
-**acp70.c, the ACP 7.x PCI driver** (first commit):
+**acp.c, the PCI driver** (first commit). One driver serves the three
+generations; a table, `struct acp_gen` (line 64), holds what differs,
+taken from Linux's `yc/` and `ps/` drivers:
 
-- Probe (line 258): PCI 1022:15e2 revisions 0x70 to 0x72, the revisions
-  Linux's `ps/` driver drives as ACP 7.x. 1022:15e2 is the ID of every
-  ACP since Raven, so devmatch(8) loads the module on any Ryzen machine
+| | ACP 6.x (line 76) | ACP 6.3 (line 86) | ACP 7.x (line 97) |
+|---|---|---|---|
+| Power-on write to `ACP_PGFSM_CONTROL` | 0x01 | 0x01 | 0x1F |
+| State bits of `ACP_PGFSM_STATUS`; state that needs no write | 0x03; 1 (power-on in progress) | 0x03; 1 | 0xFF; 0 |
+| Pin configurations routing PDM | 4-8, 10-14 | 4-8, 10-14 | 4-8, 10-14, 17-20 |
+| `ACP_CLKMUX_SEL` 3 at init, 0 at deinit | yes | no | no |
+| `ACP_ZSC_DSP_CTRL` 0 at init, 1 at deinit | no | yes | yes |
+| `ACP_CONTROL` 0 at deinit | yes | yes | no |
+| Microphones reported by | `AcpDmicConnected` on the ACP, or the laptop list | the DMIC node | the DMIC node |
+
+- Probe (`acp_lookup()`, line 497): PCI 1022:15e2 and one of the
+  revisions above. devmatch(8) loads the module on any Ryzen machine
   with an ACP; probe then refuses the other revisions. One
-  `pci_device_table` serves `PCI_MATCH()` and `PCI_PNP_INFO()`; the
+  `pci_device_table` serves the match and `PCI_PNP_INFO()`; the
   revision check stays in code because pci(4) gives devmatch no
   `revid`.
-- Attach (line 292): map BAR 0 and check it covers the highest register
+- Attach (line 543): map BAR 0 and check it covers the highest register
   the drivers touch (the last page table entry, 0x10080; the BAR is 256
-  KB). Power on (PGFSM mask 0x1F), `ACP_CONTROL`, reset, `ZSC_DSP_CTRL`
-  0, as Linux's `acp70_init()`. Then the microphone check
-  (`acp70_has_dmic()`, line 226), as Linux's `get_acp63_device_config()`:
-  the pin configuration routes the PDM interface (Linux's ACP 7.x list),
-  the ACPI node at address 2 below the ACP has the `_DSD` property
-  `acp-audio-device-type` 2 (`acp70_get_dsd_int()`, line 162, finds the
-  device-properties UUID anywhere in `_DSD`), and `_WOV`, when present,
-  is not 0. Without microphones the attach fails and resets the ACP.
-  Then MSI (or a shared INTx), and the `pcm` child.
-- Interrupt (line 77): only the PDM source is enabled, so the handler
+  KB). Power on, `ACP_CONTROL` 1, reset, then the clock mux or DSP
+  control write of the generation. Each power and reset poll gives up
+  after 2 ms (400 polls of 5 us), the longest Linux bound (7.x); on
+  all three test machines the ACP was already powered and the reset
+  completed at the first read.
+- Microphone check (`acp_has_dmic()`, line 466), as Linux: the pin
+  configuration routes the PDM interface, and `_WOV` of the ACP, when
+  present, is not 0. On 6.3 and 7.x, the ACPI node at address 2 below
+  the ACP has the `_DSD` property `acp-audio-device-type` 2
+  (`acp_get_dsd_int()`, line 365, finds the device-properties UUID
+  anywhere in `_DSD`). On 6.x, the ACP's own `AcpDmicConnected`
+  property is 1 while `_WOV` is present, or the machine is in
+  `acp6x_dmi[]` (line 128), a list of laptops whose firmware does not
+  report its microphones, matched by substring on the SMBIOS strings
+  (`acp6x_dmi_match()`, line 432). Without microphones the attach fails
+  and resets the ACP. Then MSI (or a shared INTx), and the `pcm` child.
+- Interrupt (line 271): only the PDM source is enabled, so the handler
   reads and acknowledges bit 16 of `ACP_EXTERNAL_INTR_STAT`, then calls
   the child.
-- Detach (line 350): remove the interrupt handler first, mark it gone
+- DMA tag (`acp_get_dma_tag()`, line 648): the child gets the ACP's own
+  tag, as `hdac_get_dma_tag()` does for HDA streams, so with the IOMMU
+  on its ring is mapped in the ACP's I/O page table.
+- Detach (line 602): remove the interrupt handler first, mark it gone
   (`intr_gone`), then detach the child, deinit and release. The child
   refuses to detach on its own (`devctl detach pcm6` gets EBUSY):
   otherwise a handler already running could reach the freed channel.
+  The PCI driver is registered with `DRIVER_MODULE_ORDERED(...,
+  SI_ORDER_ANY)` (line 673), after the child's driver, so `kldunload`
+  removes it first and its detach runs before the child's, as
+  `snd_hda` does since d4bfebf917bc.
 - Suspend and resume: the child stops (and remembers to restart), the
   ACP is reset; on resume the ACP is powered up again before the child
   restarts.
@@ -246,7 +303,7 @@ register sequence, with the fixes):
   start that timed out, so no late DMA writes into a freed ring.
 - Blocks are powers of two from 4 KB to 32 KB, the ring stays 64 KB:
   problem 4.
-- Position (`acp_pdm_chan_getptr()`, line 362): the ACP counts the bytes
+- Position (`acp_pdm_chan_getptr()`, line 366): the ACP counts the bytes
   it wrote in a 64-bit counter that goes on across recordings
   (`acp_pdm_get_byte_count()`, line 78, re-reads until the high half is
   stable); start saves it, getptr returns the difference modulo the
@@ -254,10 +311,16 @@ register sequence, with the fixes):
 - Suspend stops the DMA and remembers it ran; resume zeroes the ring
   and starts again: problem 3. The DMA restarts at offset 0 while
   pcm(4) keeps its read pointer, so what it reads before catching up
-  is silence, not old audio.
+  is silence, not old audio. A stop that arrives while suspended (an
+  application closing the device after `devctl suspend`) clears the
+  restart flag (`acp_pdm_chan_trigger()`, line 291), so resume does not
+  start a DMA nobody reads.
 - Detach stops the DMA, then `pcm_unregister()`.
 
-**Cleaning** (`acp_pdm_rec_process()`, line 315, second commit):
+Problems 7 to 9 are fixed in `acp_has_dmic()` and `acp6x_dmi_match()`
+above.
+
+**Cleaning** (`acp_pdm_rec_process()`, line 319, second commit):
 `pcm(4)` calls `getptr` before it reads the ring, so the driver
 processes the samples that arrived since the last call in place, and
 only then reports them. It writes zeros over the first 100 ms
@@ -272,29 +335,40 @@ unprocessed samples; the mute stays, since the burst is not sound.
 **Gain** (`acp_pdm_mixer_set()`, line 195, third commit): bits 4:3 of
 `ACP_WOV_MISC_CTRL` (0x2c5c) are a 2-bit PDM gain, 0 to 3, each step 6
 dB (measured, section 4). Linux's PS PDM driver sets it from its
-`pdm_gain` module parameter, default 3, with no mixer control; #136
-exposed it as `igain`. Here the mixer's recording level (`rec`) sets
-it: 1-24 is gain 0, then one step per 25; `mixer.c` gives `rec` 75 at
-attach, which keeps gain 3. A change applies at once, also during a
-recording, and the DC estimate is scaled with it so the filter stays
-settled. Level 0 (what mixer(8) sets to mute `rec`) zeroes the samples,
-`bitperfect` included: the lowest gain is only 18 dB down and still
-records.
+`pdm_gain` module parameter, default 3, with no mixer control. Here the
+mixer's recording level (`rec`) sets it: 1-24 is gain 0, then one step
+per 25; `mixer.c` gives `rec` 75 at attach, which keeps gain 3. A
+change applies at once, also during a recording, and the DC estimate is
+scaled with it so the filter stays settled. Level 0 (what mixer(8) sets
+to mute `rec`) zeroes the samples, `bitperfect` included: the lowest
+gain is only 18 dB down and still records.
 
 Where the values come from: there is no public datasheet. Register
-offsets and sequences follow Linux's `sound/soc/amd/ps` driver, which
-drives ACP 6.3 and 7.x; the register trace of Linux on this laptop
-confirms the order. No Linux text is copied (those files are GPL); the
-register names are those of #136.
+offsets and sequences follow Linux's `sound/soc/amd/yc` (6.x) and
+`sound/soc/amd/ps` (6.3, 7.x) drivers; the register trace of Linux on
+the laptop confirms the order for 7.x. No Linux code is copied (those
+files are GPL); the register names are those of #136. The laptop list
+is data taken from Linux's `yc_acp_quirk_table`: wulf's copy has 133
+entries, and the 110 of the Linux tree of July 2026 used here are all in
+it.
 
 Alternatives:
 
-- Two drivers, `snd_acp` (#124's first version, one file for ACP 7.x)
-  and #136 for ACP 6.x: the same PDM code twice. wulf asked to merge
-  them here, and to add his ACP 6.x PCI glue afterwards.
-- One PCI driver for ACP 6.3 and 7.x, as Linux's `ps/`: possible, but
-  #124 has no ACP 6.3 hardware to test, and wulf's `acp63.c` comes
-  with #136.
+- One PCI driver per generation, as #136 has (`acp6x.c`, `acp63.c`, and
+  one for 7.x): three near-copies of the same power, reset and
+  interrupt code. christos asked for one driver with a table.
+- A separate module for the capture driver (`snd_acp_pdm.ko`): useful
+  only while several PCI drivers attach it; with one, it is a second
+  file to load for nothing.
+- A lock around the child's interrupt callback instead of the teardown
+  order: `chn_intr()` must run without `scp->lock`, since the channel
+  methods take `scp->lock` under the channel lock, so a lock that
+  covers the callback has to be a third one, held across `chn_intr()`.
+  Tearing the interrupt down first, as `hdac_detach()` does, needs no
+  lock.
+- No laptop list, and a tunable to force the microphones instead: no
+  data from Linux in the tree, but the ThinkBooks and other laptops in
+  the list would need the tunable to record.
 - A table of measured DC offsets per laptop model instead of the filter
   (wulf's idea, since the offset is the same on every ThinkBook he
   saw): no computation, but it needs a measurement for each model and
@@ -305,88 +379,68 @@ Alternatives:
 - A filter with a higher cutoff (say 20 Hz) follows the drift of the
   first 500 ms better but starts to touch low notes; 7.5 Hz leaves all
   audible sound alone.
-- Add `device snd_acp70` to GENERIC: every amd64 kernel would carry it.
+- Add `device snd_acp` to GENERIC: every amd64 kernel would carry it.
   With `MODULE_PNP_INFO` the module is loaded only on machines with an
   ACP; on an ACP without microphones it loads, attach fails, and it
   stays unused.
 
 What it does not do: no wake on voice, no I2S or SoundWire devices, no
-ACP 6.x (#136 adds it), and no ACP revisions 0x7D-0x7F (another
+revision 0x62 (listed by Linux's `yc/` with pin configurations 10 to 14
+reserved; no machine to test), and no revisions 0x7D-0x7F (another
 interrupt layout, no Linux PDM support yet). The drift of the first
 half second is reduced, not removed. The ACP stays powered from attach
 to detach, where Linux resets it 2 s after use; measured on the package
-energy counter, the earlier version made no difference.
+energy counter, keeping it powered made no difference.
 
 ## 4. Tested
 
-Laptop, 2026-11-26, kernel `zbook-n291269-0d71515aee38` (GENERIC-NODEBUG,
-no INVARIANTS), modules built from b64e7aaeeb55 against that kernel's
-source and swapped in with `kldunload`/`kldload`, devd stopped and
-`debug.debugger_on_panic=0` (so a panic leaves a dump). Recordings:
-stereo S32_LE, 48 kHz, through Python's `ossaudiodev`, analysed with
-[acp_review_stats.py](acp_review_stats.py); no sound played.
+Current code, 2026-12-08 and 2026-12-10: `snd_acp.ko` built against the
+source of each machine's running kernel and loaded with `kldload`. On
+the mini PC and the server, a test build adds `printf`s of the poll
+counts and detection inputs, and a tunable that attaches the `pcm`
+child without microphones, to run the DMA. The laptop rows without the
+IOMMU ran on the code before the DMA tag, stop-flag and shift changes
+(2cf043c6920f); without the IOMMU the child's tag is the same.
+
+| Machine | Test | Result |
+|---|---|---|
+| mini PC, 0x60 | load | `acp0: <AMD ACP 6.x Audio Coprocessor>`; PGFSM already 0; reset at the first read; pin config 10, `_WOV` 1, no `AcpDmicConnected`, not in the list: "no digital microphone", attach fails |
+| mini PC, 0x60 | child forced, 3 s capture | 282 interrupts (94/s, 4 KB blocks); all zeros (no microphones); `kldunload` rc 0 |
+| server, 0x63 | load | `acp0: <AMD ACP 6.3 Audio Coprocessor>`; PGFSM already 0; reset at the first read; pin config 10, `_WOV` 0: no microphone |
+| server, 0x63 | child forced, 3 s capture | 282 interrupts; `kldunload` rc 0 |
+| laptop, 0x70 | load, 3 s capture | `pcm6`, `rec = 0.75`; first 100 ms zero; mean 17 / 10 out of 32768; room noise -39.5 / -40.3 dBFS; 282 interrupts |
+| laptop, 0x70, `hw.amdiommu.enable=1 hw.iommu.dma=1` | 3 s capture | 0 IOMMU faults; room noise -40.0 / -42.9 dBFS |
+| same, with `bus_generic_get_dma_tag` instead of `acp_get_dma_tag()` | 3 s capture | 75 `Page Fault rid 0xc305 dom 9 acp0`, all samples zero |
+| laptop, 0x70 | `devctl suspend acp0` during a recording, close it, `devctl resume acp0` | no interrupt in the next 2 s; 187 without the restart flag cleared at stop |
+| all three | `kldunload` | rc 0, `acp0` detaches before the child; with plain `DRIVER_MODULE()`: "Device busy" |
+| | module, amd64, each commit | no warning |
+| | GENERIC + `device snd_acp` objects; module cross-built for arm64 | no warning (on 2cf043c6920f) |
+
+Capture tests on the laptop, 2026-11-27, kernel built from main
+748b510477b3 with the three commits (GENERIC-NODEBUG, booted once with
+`nextboot`). They ran on the ACP 7.x-only version of the driver, whose
+capture code is the current one apart from names, the module
+declaration, the stop-path restart flag and two shifts now written as
+multiplications:
 
 | Test | Result |
 |---|---|
-| attach | `acp700: <AMD ACP 7.x Audio Coprocessor>`, MSI (irq86); `pcm6: <AMD ACP digital microphones> on acp700`; `/dev/mixer6` with `rec = 0.75` |
-| 5 s recording | 1920000 bytes, 469 interrupts (94/s); first 100 ms all zero; DC -63.4 / -67.0 dBFS (first recording after load, the filter still settling) |
-| second 5 s recording | DC -83.2 / -96.9 dBFS |
-| `dev.pcm.6.bitperfect=1`, 2 s | DC on channel 0 -24.2 dBFS: the raw offset |
-| `rec.volume=0` / `rec.mute=on`, 2 s | all 86400 samples zero, both |
-| `rec.volume=0.10` / `0.75`, 2 s, channel 0 | peak -61.7 / -42.5 dBFS, DC -113 / -87 dBFS |
-| recording started at level 0, unmuted at 1 s | zeros, then DC per 250 ms -47, -91, -85 ... -99 dBFS: the filter seeds at the unmute |
-| `devctl suspend acp700` / `resume` during a 5 s recording | 1920000 bytes in 5.49 s: the recording goes on |
-| `devctl detach pcm6` | refused, "Device busy" |
-| `devctl detach acp700`, `devctl attach pci0:195:0:5` | reattaches, records |
-| `kldunload` / `kldload` of both modules, 3 cycles, recording after each | rc 0, all record, no panic |
-| `kldunload snd_acp70` during a recording | rc 0; the recording gets EINVAL; no panic |
-| each commit, modules built against main f0692bcb9aa0 | no warning |
-| `buildkernel` GENERIC + `device snd_acp70` | no warning |
-
-Same tests, 2026-11-27, on a kernel built from main 748b510477b3 with
-the three commits (GENERIC-NODEBUG, booted once with `nextboot`), so with
-main's current pcm(4) locking:
-
-| Test | Result |
-|---|---|
-| boot | `devmatch` loads `snd_acp70.ko` and `snd_acp_pdm.ko`; `acp700` on MSI (irq85), `pcm6`, `/dev/mixer6` with `rec = 0.75` |
+| boot | devmatch loads the module; `acp700` on MSI (irq85), `pcm6`, `/dev/mixer6` with `rec = 0.75` |
 | 5 s recording, then a second one | 1920000 bytes, 469 interrupts; first 100 ms zero; DC -63 / -63 dBFS, then -83 / -95 dBFS |
-| `bitperfect=1` | DC -24.2 dBFS |
+| `bitperfect=1` | DC -24.2 dBFS: the raw offset |
 | `rec.volume=0`, `rec.mute=on` | all samples zero |
 | `rec.volume=0.10` / `0.75`, channel 0 | peak -58.9 / -39.3 dBFS |
-| started at level 0, unmuted at 1 s | zeros, then DC per 250 ms -47, -81 ... -87 dBFS |
-| `devctl suspend/resume acp700` during a 5 s recording | 1920000 bytes in 5.49 s |
+| started at level 0, unmuted at 1 s | zeros, then DC per 250 ms -47, -81 ... -87 dBFS: the filter seeds at the unmute |
+| `devctl suspend/resume acp700` during a 5 s recording | 1920000 bytes in 5.49 s: the recording goes on |
 | `devctl detach pcm6` | "Device busy" |
-| `kldunload`/`kldload snd_acp70`, 3 cycles (`snd_acp_pdm` follows as its dependency) | all record |
 | `devctl detach acp700`, `devctl attach pci0:195:0:5` | records |
-| `kldunload snd_acp70` during a recording | rc 0, the recording gets EINVAL, no panic |
-
-Review changes, 2026-12-08 (directory `sys/dev/sound/pci/acp/`, parent
-driver named `acp`, `acp_read_4()`/`acp_write_4()`, `sys/conf/files` and
-`NOTES`): modules built from 52071fe274bd (pushed rebased as 2d5a8b2ff50f, `git range-diff` all `=`), loaded with `kldload` on a
-kernel built from main 42dd1d75c5a9 (with #127), devd stopped. The
-`.text` and `.rodata` of both objects are byte-identical to those of
-the previous version; only the driver names in `.data` differ. The room
-was noisy (peaks about -23 dBFS without sound).
-
-| Test | Result |
-|---|---|
-| attach | `acp0: <AMD ACP 7.x Audio Coprocessor>`, `pcm6: <AMD ACP digital microphones> on acp0`; `/dev/mixer6` with `rec = 0.75` |
-| 5 s recording, then a second one | 1920000 bytes, 469 interrupts; first 100 ms zero; DC per second -69 ... -92, then -74 ... -92 dBFS |
-| 440 Hz tone through the speakers during an 8 s recording | 440 Hz level rises from about -57 to -36 ... -49 dBFS while the tone plays |
-| `devctl detach pcm6` | "Device busy" |
-| `devctl suspend/resume acp0` during a 5 s recording | 1920000 bytes |
-| `devctl detach acp0`, `devctl attach pci0:195:0:5` | records |
-| `kldunload`/`kldload` of both modules, 3 cycles | all record |
-| `kldunload snd_acp70` during a recording | rc 0, the recording gets EINVAL, no panic |
-| each commit, both modules | no warning |
-| `buildkernel` GENERIC + `device snd_acp70` | links |
-| `config` LINT | amd64 and arm64 select both files, which compile for arm64; riscv and powerpc (no `acpi`) do not |
+| `kldunload` during a recording | rc 0, the recording gets EINVAL, no panic |
+| 440 Hz tone through the speakers during an 8 s recording (2026-12-08) | 440 Hz level rises from about -57 to -36 ... -49 dBFS while the tone plays |
 
 PDM gain, 2026-11-24, quiet room: a 440 Hz tone played through the
 laptop speakers, recorded by the microphones (3 s, Goertzel level,
 [snd_acp_gain_level.py](snd_acp_gain_level.py)). The gain field is the
-hardware's, the same in this driver; measured with the earlier driver:
+hardware's, measured with an earlier driver:
 
 | Gain | Register test, channel 0 | `mixer -f /dev/mixer6 rec.volume=` | Mixer test, channel 0 |
 |---|---|---|---|
@@ -399,43 +453,39 @@ Each step adds 6 dB on both channels, and the room noise rises by about
 as much: the gain scales the level, it does not improve the
 signal-to-noise ratio.
 
-Not tested: an INVARIANTS/WITNESS kernel, a real suspend to idle with a
-recording open, desktop applications, ACP revisions 0x71 and 0x72,
-other laptops, the INTx fallback.
+Not tested: microphones on ACP 6.x and 6.3 (no such laptop here, and
+wulf has none at the moment), the `AcpDmicConnected` and laptop-list
+paths (no matching machine), suspend and resume on 6.x and 6.3,
+revisions 0x6f, 0x71 and 0x72, an INVARIANTS/WITNESS kernel, a real
+suspend to idle with a recording open, desktop applications, the INTx
+fallback.
 
 ## 5. Review
 
 [#124](https://ron-dev.freebsd.org/FreeBSD/src/pulls/124), christos and
-wulf, on the first version; [#136](https://ron-dev.freebsd.org/FreeBSD/src/pulls/136),
-wulf's ACP 6.x driver.
+wulf; [#136](https://ron-dev.freebsd.org/FreeBSD/src/pulls/136), wulf's
+ACP 6.x drivers.
 
 | Question | Answer | Where |
 |---|---|---|
-| Is a `dc_filter` sysctl needed? | Only to read raw samples, which is what `dev.pcm.%d.bitperfect` already means. | no sysctl; the filter is skipped with bitperfect |
-| Why loop over two interrupt status registers? | PDM is enabled only in `ACP_EXTERNAL_INTR_CNTL`, so it latches only in `ACP_EXTERNAL_INTR_STAT`, as Linux's PS driver checks. | `acp70_intr()` |
+| One driver for every generation? (christos) | Yes: one module, the generation picked at probe from the revision, the differences in a table. | `struct acp_gen` |
+| Files in `sys/dev/sound/pci/acp/`, like `hda/`; `sys/conf/files`, the `NOTES` sound section, plain `MAN=` (christos) | Yes. | `optional snd_acp acpi pci` |
+| Detach removes the interrupt before `bus_generic_detach()` (christos) | `pcm_unregister()` always returns 0 in main, so the child cannot fail with EBUSY; the teardown order keeps a running handler away from the freed channel, as `hdac_detach()` does. A lock instead: see the alternatives. | `acp_detach()` |
+| `reg_read()`/`reg_write()` unprefixed (christos) | Renamed. | `acp_read_4()`, `acp_write_4()` |
+| The `_DSD` reader duplicates `acpi.c` (christos) | `acpi_find_dsd()` works on a `struct acpi_device` and checks only the first UUID pair; the DMIC node has no `device_t`. One copy here, used for both properties. | `acp_get_dsd_int()` |
+| Is a `dc_filter` sysctl needed? | Only to read raw samples, which is what `dev.pcm.%d.bitperfect` already means. | no sysctl |
+| Why only one interrupt status register? | PDM is enabled only in `ACP_EXTERNAL_INTR_CNTL`, so it latches only in `ACP_EXTERNAL_INTR_STAT`, as Linux's PS driver checks. | `acp_intr()` |
 | One format? | Every Linux AMD PDM path accepts only S32_LE (wulf: same on ACP 6.x). The array stays: pcm(4) walks a zero-terminated format list. | `acp_pdm_fmt[]` |
-| More than 7.x IDs? | Linux drives 0x70-0x72 with one code path; 0x7D-0x7F have no Linux PDM support. Only 0x70 is tested. | `acp70_probe()` |
-| One ID table for probe and devmatch? | Yes, a `pci_device_table`; the revision stays in code, pci(4) gives devmatch no `revid`. | `acp70_ids[]` |
 | A mixer control? | wulf pointed out the gain bits; #136 had `igain`. wulf has no strong opinion between `igain` and `rec`: `rec` here, with level 0 muting. | `acp_pdm_mixer_set()` |
 | How does `getptr` work? | A 64-bit byte counter that goes on across recordings: (count - start) modulo the ring, in whole frames, as Linux's PS PDM driver does. | comment above `acp_pdm_chan_getptr()` |
-| One driver or two? (#136) | wulf: import `acp-pdm.c` and `acp.h` into #124, fix and commit; he adds the ACP 6.x PCI glue after. | this patch |
 
 A review of the three commits with the FreeBSD commit-review prompt
-(2026-11-26) found no runtime bug and six minor points, all changed:
-`igain` answering for every control in the first commit, a DMA start
-timeout reported as success, `_DSD` read only at its first entry, the
-reset poll stricter than Linux, the DC estimate seeded only right after
-the mute window, and a detach path that could not run.
-
-christos, 2026-12-07, on the second version:
-
-| Point | Answer | Change |
-|---|---|---|
-| Files in `sys/dev/sound/pci/acp/`, like `hda/` | | done |
-| Parent `driver_t` "acp", module still `snd_acp70` | One `DRIVER_MODULE(snd_acp_pdm, acp, ...)` serves every generation. | done: the device is now `acp0` |
-| `sys/conf/files` and the `NOTES` sound section, plain `MAN=` | | done: `optional snd_acp70 acpi pci` |
-| One `acp.c` with a per-generation table? | Only ACP 7.x can be tested here; with a shared parent name the PDM driver already serves every generation, so the merge belongs with wulf's ACP 6.x glue. | none |
-| Detach removes the interrupt before `bus_generic_detach()` | `pcm_unregister()` always returns 0 in main, so the child cannot fail with EBUSY. Reading `ih` under `scp->lock` cannot replace the teardown: channel methods run with `CHN_LOCK` and take `scp->lock` (`acp_pdm_chan_trigger()`), so the handler must call `chn_intr()` without it, and a `devctl detach pcm6` could then free the channel under a running handler. `hdac_detach()` uses the same order. | none |
-| `reg_read()`/`reg_write()` unprefixed | | done: `acp_read_4()`, `acp_write_4()` |
-| `acp70_get_dsd_int()` duplicates `acpi.c` | `acpi_find_dsd()` works on a `struct acpi_device` and checks only the first UUID pair; the DMIC node has no `device_t`. | one copy, kept here |
-| `sound.h` unused in `acp70.c` | | done |
+(2026-12-10) found one runtime bug, the child's DMA tag (section 3,
+measured in section 4), and minor points, all changed: the stop-path
+restart flag, left shifts of negative values in the DC filter, the poll
+bound and the laptop-list origin in the first commit message, and two
+`bool` fields placed apart from the others in `acp.h`. It also listed
+places where the driver is stricter than Linux, kept as they are: on
+7.x Linux's older `acp` driver accepts microphones on `_WOV` alone
+without the DMIC node, and Linux's `yc/` routes PDM for pin
+configurations 16 and up; no machine here needs either.
