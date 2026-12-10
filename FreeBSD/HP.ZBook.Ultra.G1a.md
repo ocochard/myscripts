@@ -16,8 +16,8 @@ Linux comparison: Ubuntu with Linux 7.0.0-43 on the same laptop, same day (`lspc
 | GPU, display, Vulkan, video decode/encode | 1002:1586 Radeon 8060S | `amdgpu` from the official `graphics/drm-latest-kmod` package + `gpu-firmware-amd-kmod`, Mesa (see [GPU features](#gpu-features)) |
 | HDMI/DP audio | 1002:1640 | `hdac0`, 4 `pcm` outputs |
 | Headphone jack | 1022:15e3 + Realtek ALC245 codec | `hdac1`, `pcm5` (headphones) |
-| Built-in microphones | 2 digital microphones on the Audio Coprocessor (1022:15e2) | not in FreeBSD yet: `snd_acp` from [#124](https://ron-dev.freebsd.org/FreeBSD/src/pulls/124), `pcm6` record (see below) |
-| Internal speakers | `pcm4` (ALC245) + 4 Cirrus Logic CS35L54 amplifiers (CSC3554) | not in FreeBSD yet: `snd_cs35l54` from branch [`olivier-cs35l54`](https://github.com/ocochard/freebsd-src/compare/main...olivier-cs35l54) + firmware port (see below) |
+| Built-in microphones | 2 digital microphones on the Audio Coprocessor (1022:15e2) | `snd_acp`, in main since 2026-12-10 ([#124](https://ron-dev.freebsd.org/FreeBSD/src/pulls/124)), `pcm6` record (see below) |
+| Internal speakers | `pcm4` (ALC245) + 4 Cirrus Logic CS35L54 amplifiers (CSC3554) | `snd_cs35l54`, in main since 2026-12-08 ([#127](https://ron-dev.freebsd.org/FreeBSD/src/pulls/127)), + firmware port (see below) |
 | Wi-Fi | MediaTek MT7925 (14c3:7925) | not in FreeBSD yet: `if_mt7925` from branch [`olivier-mt7925`](https://github.com/ocochard/freebsd-src/compare/main...olivier-mt7925) + `wifi-firmware-mt76-kmod-mt7925`; TX 474-509, RX 289-314 Mbit/s, survives suspend-to-idle (see below) |
 | Built-in camera | OmniVision OV05C behind the ISP 4.1 | not in FreeBSD yet: `amdisp` from drm-kmod branch [`amdisp`](https://github.com/ocochard/drm-kmod/compare/master...amdisp) ([drm-kmod #538](https://github.com/freebsd/drm-kmod/pull/538)) + the August 2025 ISP firmware; `/dev/video0`, 30 fps (see below) |
 | NVMe | Samsung PM9A1 2 TB (144d:a80a) | `nvme`/`nda` |
@@ -211,8 +211,8 @@ Impact: none for laptop use.
 DSP for the internal digital microphones (DMIC) and audio offload.
 The built-in microphones are on the ACP's PDM (pulse density modulation) interface, not on the HDA codec:
 the ALC245 has no internal microphone pin (its only microphone pin, nid 25, is the headset jack).
-Impact with stock FreeBSD: no built-in microphone; the headset jack microphone goes through the ALC245 codec (`pcm4` record, not tested).
-Driver: `snd_acp`, [#124](https://ron-dev.freebsd.org/FreeBSD/src/pulls/124) (commits 6c42b5d771b1, 01166de58bbf, 6ab1a79fe8cf on main 74d47d9e98e1):
+Impact with FreeBSD before main of 2026-12-10: no built-in microphone; the headset jack microphone goes through the ALC245 codec (`pcm4` record, not tested).
+Driver: `snd_acp`, in main since 2026-12-10 (b5f43e580080, 759bab75b631, ab60823017a7; [#124](https://ron-dev.freebsd.org/FreeBSD/src/pulls/124)):
 a capture-only `pcm(4)` driver for ACP 6.x, 6.3 and 7.x (revisions 0x60, 0x6f, 0x63, 0x70-0x72), with wulf's ACP 6.x drivers from #136 merged in.
 On this laptop: `pcm6`, stereo 32-bit 48 kHz, the full-scale burst of the first 100 ms muted, the DC offset removed (not with `dev.pcm.6.bitperfect=1`),
 the gain set by the mixer's `rec` level; it also records with the IOMMU on (`hw.iommu.dma=1`). `devmatch(8)` loads it.
@@ -274,10 +274,10 @@ The ALC245 codec does not drive the speakers directly: four CS35L54 smart amplif
 Under Linux they drive the left woofer (AMP1), left tweeter (AMP2), right tweeter (AMP3) and right woofer (AMP4), per the tuning file names in the Linux log.
 The OS must download a DSP program and tuning into each amplifier, then send it a "play" command.
 Linux: `cs35l56-hda` side-codec driver with `cirrus/cs35l54-b0-dsp1-misc-103c8d01.wmfw` and `-amp1..4.bin`; the speakers work under Ubuntu (tested 2026-11-11).
-Stock FreeBSD: Chromium plays through PulseAudio into `dsp4` (sink RUNNING, not muted, 85%), the hardware channel takes data with 0 underruns, and the speakers stay silent.
+FreeBSD before main of 2026-12-08: Chromium plays through PulseAudio into `dsp4` (sink RUNNING, not muted, 85%), the hardware channel takes data with 0 underruns, and the speakers stay silent.
 
-Driver (not in FreeBSD yet): `snd_cs35l54`, branch [`olivier-cs35l54`](https://github.com/ocochard/freebsd-src/compare/main...olivier-cs35l54) of the FreeBSD fork.
-It downloads the firmware, applies the factory calibration from UEFI, and starts or pauses the amplifiers with the speaker stream, through a new `hdaa` event (so it needs a kernel built from the branch: `snd_hda` is in GENERIC).
+Driver: `snd_cs35l54`, in main since 2026-12-08 (7389264ead7d, 86d9a66cfeaf; [#127](https://ron-dev.freebsd.org/FreeBSD/src/pulls/127)).
+It downloads the firmware, applies the factory calibration from UEFI, and starts or pauses the amplifiers with the speaker stream, through a new `hdaa` event (so it needs a kernel from main at 7389264ead7d or later: `snd_hda` is in GENERIC).
 Firmware: the `audio/sound-firmware-cirrus` port (f91f289727d1, package `sound-firmware-cirrus-cs35l54`, which `fwget` installs) puts the linux-firmware files under `/boot/firmware/cirrus/`.
 Tested 2026-11-11 and, after the rebase onto `main` 29b24020f6fa, 2026-11-12: test tone, YouTube in Chromium, pause/resume.
 
@@ -503,7 +503,7 @@ prints their current state.
 | Area | Branch | Commits | Status | Review | Document |
 |---|---|---|---|---|---|
 | Wi-Fi (MT7925) | [`olivier-mt7925`](https://github.com/ocochard/freebsd-src/compare/main...olivier-mt7925) | 12 | works, TX 82-88% / RX 68-74% of Linux, survives suspend-to-idle; firmware port PR 300731 | [#125](https://ron-dev.freebsd.org/FreeBSD/src/pulls/125) (LinuxKPI part); mt76 part after it | [docs/mt7925_wifi.md](docs/mt7925_wifi.md) |
-| Internal speakers (CS35L54) | [`olivier-cs35l54`](https://github.com/ocochard/freebsd-src/compare/main...olivier-cs35l54) | 10 | works; christos's 2026-12-07 review and 2026-12-08 nits addressed (210710513809); tested on the laptop before the 2026-12-08 nits, which are build-tested only | [#127](https://ron-dev.freebsd.org/FreeBSD/src/pulls/127), waiting for christos; prerequisites landed: firmware port f91f289727d1 ([ports #20](https://ron-dev.freebsd.org/FreeBSD/ports/pulls/20)), fwget 26b6624a6bc8 ([#126](https://ron-dev.freebsd.org/FreeBSD/src/pulls/126)) | [docs/cs35l54_speaker_amp.md](docs/cs35l54_speaker_amp.md) |
+| Internal speakers (CS35L54) | [`olivier-cs35l54`](https://github.com/ocochard/freebsd-src/compare/main...olivier-cs35l54) | 10 | works, tested on the laptop; the changes for christos's 2026-12-08 nits are build-tested only | landed: 7389264ead7d, 86d9a66cfeaf ([#127](https://ron-dev.freebsd.org/FreeBSD/src/pulls/127)); prerequisites landed: firmware port f91f289727d1 ([ports #20](https://ron-dev.freebsd.org/FreeBSD/ports/pulls/20)), fwget 26b6624a6bc8 ([#126](https://ron-dev.freebsd.org/FreeBSD/src/pulls/126)) | [docs/cs35l54_speaker_amp.md](docs/cs35l54_speaker_amp.md) |
 | SMU power metrics (amdsmu) | [`olivier-amdsmu-strixhalo`](https://github.com/ocochard/freebsd-src/compare/main...olivier-amdsmu-strixhalo) | 4 | attaches, S0i3 blocker report | [#129](https://ron-dev.freebsd.org/FreeBSD/src/pulls/129), after #115 | [docs/amdsmu_strix_halo.md](docs/amdsmu_strix_halo.md) |
 | Suspend-to-idle wake and C-states | [`olivier-s2idle-wake`](https://github.com/ocochard/freebsd-src/compare/main...olivier-s2idle-wake) | 3 | key wake and clean resume; no S0i3 yet | [#115](https://ron-dev.freebsd.org/FreeBSD/src/pulls/115) (acpi_cpu); GPIO wake on hold | [docs/amdsmu_strix_halo.md](docs/amdsmu_strix_halo.md) |
 | PCI D3hot (GPU stayed in D0 over suspend) | [`olivier-pci-d3hot`](https://github.com/ocochard/freebsd-src/compare/main...olivier-pci-d3hot) | 1 | fix, tested | landed: ced5806515aa ([#111](https://ron-dev.freebsd.org/FreeBSD/src/pulls/111)) | [docs/pci_d3hot.md](docs/pci_d3hot.md) |
@@ -522,7 +522,7 @@ prints their current state.
 | NPU (AMD XDNA 2, `amdxdna`) | drm-kmod [`olivier-amdxdna`](https://github.com/ocochard/drm-kmod/compare/drm_v6.12.85_3...olivier-amdxdna); ports [`olivier-npu`](https://github.com/ocochard/freebsd-ports/compare/main...olivier-npu) (amdxdna-kmod, npu-firmware-amd-kmod, xrt, drm-latest-kmod fixes) | 8; 4 | jobs, XRT and runtime PM (NPU in D3 when idle) work on this laptop and survive suspend-to-idle; FastFlowLM tested on a Framework Desktop; needs the IOMMU on | drm-kmod, not sent | [docs/amdxdna_npu.md](docs/amdxdna_npu.md) |
 | AMD IOMMU (amdiommu) | [`olivier-amdiommu`](https://github.com/ocochard/freebsd-src/compare/main...olivier-amdiommu) (in `zbook`) | 2 | `hw.amdiommu.enable=1` alone: stock loops attaching USB, patched boots but amdgpu's SMU hangs on `PowerDownVpe` in about half the boots with `boot_verbose` (workaround `hw.amdgpu.ip_block_mask=0xfffff7ff`); with `hw.iommu.dma=1`: works, NVMe reads 2x faster than stock (433 vs 200 MB/s at 128 KB, no IOMMU 890) | landed: 014091f5aba6, 5172cc8d5571 ([#113](https://ron-dev.freebsd.org/FreeBSD/src/pulls/113)) | [bug 1](docs/bugreport_amdiommu_ir_only_loop.md), [bug 2](docs/bugreport_amdiommu_map_invalidation.md) |
 | GPU (amdgpu) | official `graphics/drm-latest-kmod` package | 0 | works with FreeBSD main of November 2026, no patch (tested 2026-11-24) | not needed ([drm-kmod #487](https://github.com/freebsd/drm-kmod/issues/487)) | [GPU features](#gpu-features) |
-| Built-in microphones (ACP PDM) | [`olivier-acp`](https://github.com/ocochard/freebsd-src/compare/main...olivier-acp) (in `zbook`) | 3 | `snd_acp`: records stereo 32-bit 48 kHz from the two digital microphones, also with the IOMMU on, tested; ACP 6.x and 6.3 attach and run DMA (no microphones on the machines tested) | [#124](https://ron-dev.freebsd.org/FreeBSD/src/pulls/124): one `snd_acp` module for ACP 6.x, 6.3 and 7.x, as christos asked (2026-12-08), pushed (6ab1a79fe8cf); waiting for christos | [docs/snd_acp_dmic.md](docs/snd_acp_dmic.md) |
+| Built-in microphones (ACP PDM) | [`olivier-acp`](https://github.com/ocochard/freebsd-src/compare/main...olivier-acp) (in `zbook`) | 3 | `snd_acp`: records stereo 32-bit 48 kHz from the two digital microphones, also with the IOMMU on, tested; ACP 6.x and 6.3 attach and run DMA (no microphones on the machines tested) | landed: b5f43e580080, 759bab75b631, ab60823017a7 ([#124](https://ron-dev.freebsd.org/FreeBSD/src/pulls/124)), one `snd_acp` module for ACP 6.x, 6.3 and 7.x | [docs/snd_acp_dmic.md](docs/snd_acp_dmic.md) |
 | Built-in camera (AMD ISP 4.1) | drm-kmod [`amdisp`](https://github.com/ocochard/drm-kmod/compare/master...amdisp) | 2, on drm-kmod master (Linux 6.14) | `/dev/video0` through `video(4)`, attaches to ACPI `\_SB_.ISP1`, interrupt-driven, NV12 and YUYV, 640x360 to 2888x1808, 29.8 fps; a suspend stops and restarts the stream; needs the 2025/08 ISP firmware | [drm-kmod #538](https://github.com/freebsd/drm-kmod/pull/538), open: erikarn asked (2026-12-07) whether it can live in FreeBSD src; answered (2026-12-08): the amdgpu glue must stay in drm-kmod, `amdisp.c` can move to `sys/dev/amdisp/` if preferred; ISP firmware: [drm-kmod-firmware #45](https://github.com/freebsd/drm-kmod-firmware/pull/45), open | [docs/amd_isp_camera.md](docs/amd_isp_camera.md) |
 
 ### Applying the work, in order
@@ -601,11 +601,8 @@ Done, waiting to be sent or reviewed:
 - Wi-Fi (MT7925): 12-commit series on branch [`olivier-mt7925`](https://github.com/ocochard/freebsd-src/compare/main...olivier-mt7925),
   TX 82 to 88% of Linux, RX 68 to 74%, survives suspend-to-idle; next step is sending it to the LinuxKPI maintainer
   ([docs/mt7925_wifi.md](docs/mt7925_wifi.md)). Upstream: follow PR 273623 (mt76 meta-bug).
-- Speaker amplifiers (CS35L54): branch [`olivier-cs35l54`](https://github.com/ocochard/freebsd-src/compare/main...olivier-cs35l54), see the speaker section.
 - Camera (ISP 4.1): drm-kmod [drm-kmod #538](https://github.com/freebsd/drm-kmod/pull/538) (branch `amdisp`), 30 fps; needs the newer ISP firmware, sent as drm-kmod-firmware [#45](https://github.com/freebsd/drm-kmod-firmware/pull/45)
   ([docs/drm_kmod_firmware_isp_report.md](docs/drm_kmod_firmware_isp_report.md)).
-- IOMMU fixes: three commits, see the IOMMU section.
-- Built-in microphones (ACP): branch `olivier-acp`, driver `snd_acp`, see the Audio Coprocessor section.
 - NPU: works on a Framework Desktop (LLM inference with FastFlowLM, XRT); not yet tested on this laptop.
 
 Still worth the work:
