@@ -8,8 +8,9 @@ this skill directory.
 
 Before writing or reviewing kernel code that decides a process is dying,
 handles signals in a kernel loop, or touches the VM fault path, device
-pagers or LinuxKPI mmap/faults, read kernel-facts.md in this skill
-directory: verified facts and reviewer rules from earlier patches.
+pagers or LinuxKPI mmap/faults, or writes a driver with child devices,
+child DMA or several drivers in one module, read kernel-facts.md in this
+skill directory: verified facts and reviewer rules from earlier patches.
 
 The code:
 1. need to be style(9) compliant (cf .clang-format in top of FreeBSD source tree).
@@ -67,6 +68,21 @@ The code:
    faulting lines before hunting a culprit. If the code is years old,
    the change is in timing or test exposure: report that, and look
    for the culprit in what changed the window, not in the buggy code.
+   Before tuning a natural reproducer, log every error path that opens
+   the window (a printf per `goto fail`) and count hits: if the trigger
+   never fires on GENERIC, no amount of stress reproduces it. Run the
+   test in the environment the CI uses (kyua `execenv="jail"` means a
+   fresh vnet jail). (if_purgeaddrs: 0 SIOCAIFADDR failures in 77000
+   GENERIC cycles, host VNET, vnet jail, 4 and 2 vCPUs.)
+   To swap variants in the user's tree, never use `git stash`: with no
+   local change, `git stash -q` silently saves nothing and the later
+   `pop` applies an old stash of the user's. Save `git diff` to a file,
+   `git checkout` the files, `git apply` the file back.
+   A driver that does DMA is tested once with the IOMMU translating:
+   one boot with `nextboot -k <kernel> -e hw.amdiommu.enable=1 -e
+   hw.iommu.dma=1` (or DMAR on Intel), A/B against the code without
+   the change. Without it a wrong DMA tag works. (PR 124: the default
+   boot recorded fine; with the IOMMU, 75 page faults per 3 s.)
 2. Before handing over, the PR branch holds the tested commit, already
    rebased on the current freebsd/main, and the hand-off shows
    `git range-diff <tested>~1..<tested> <branch>~1..<branch>` (must show
@@ -88,6 +104,17 @@ The code:
    checked out in the user's tree, update it there (`git reset --hard
    <hash>`, explicit hashes) after checking `git status` shows no changed
    tracked files, and show the range-diff. Pushing stays with the user.
+   Gate that reset on the branch name in the same command
+   (`test "$(git branch --show-current)" = <pr-branch> && git reset
+   --hard <hash>`), and pass `--no-update-refs` to every rebase in a
+   scratch worktree: the user's `rebase.updateRefs=true` moves every
+   branch at the rebased commit. (PR 124: one rebase moved `pr/acp`,
+   one reset moved the user's `main`.)
+4. Before the hand-off, run review.md on the final commits through a
+   fresh agent given the commits and the procedure, not my conclusions.
+   A rules list and my own re-read are not that review. (PR 124: both
+   passed; the fresh review found the child DMA tag bug and a false
+   claim in the commit message.)
 
 ## Tutorial document
 

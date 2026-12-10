@@ -71,6 +71,18 @@ Reviewer rules (kib, PR 131):
 | populate never sets `FAULT_FLAG_ALLOW_RETRY`, so TTM does not drop `mmap_sem` in its reserve path | drm-kmod ttm_bo_vm.c, linux/mm.h | code |
 | i915 `vm_fault_gtt()`: a failed `remap_io_mapping()` unpins the GGTT vma without adding it to `userfault_list` | drm-kmod gem/i915_gem_mman.c | code (review finding) |
 
+## Child devices, DMA tags and modules
+
+Use when a driver creates child devices, does DMA from a child, or puts
+several `DRIVER_MODULE()`s in one module. Read on main 049716f77b47.
+
+| Fact | Source | Verified by |
+|---|---|---|
+| `pci_get_dma_tag()` returns the IOMMU tag only when the requesting device's parent is the pci bus; a grandchild reaching it through `bus_generic_get_dma_tag()` gets the untranslated bus tag. A parent whose child does DMA on its behalf needs a `bus_get_dma_tag` method returning `bus_get_dma_tag(dev)` (as `hdac_get_dma_tag()`) | dev/pci/pci.c `pci_get_dma_tag()` | measured, PR 124: with `hw.amdiommu.enable=1 hw.iommu.dma=1` the child's DMA gave 75 `Page Fault rid 0xc305 dom 9 acp0` per 3 s and silence; 0 faults with the method |
+| `kldunload` removes a file's modules in the reverse order of their registration (`module_register_init()` moves each loaded module to the head of the file's list). A parent driver whose child's driver sits in the same module must register last, `DRIVER_MODULE_ORDERED(..., SI_ORDER_ANY)`, or the child is detached first | kern/kern_module.c, kern/kern_linker.c `linker_file_unload()` | measured, PR 124: plain `DRIVER_MODULE()` gave "Device busy" from a child that refuses to detach before its parent; same fix as hdac d4bfebf917bc |
+| A module built on a main with a newer `__FreeBSD_version` than the running kernel fails "KLD x.ko: depends on kernel - not available or version mismatch". Build test modules in a worktree at the running kernel's revision (`uname -v` hash) | kern/kern_linker.c | measured, PR 124 (1600033 module, 1600032 kernel) |
+| Linux `readl_poll_timeout(addr, val, cond, delay_us, timeout_us)`: the last argument is microseconds, not a number of polls | Linux include/linux/iopoll.h | code; PR 124 audit (a commit message read ACP70_TIMEOUT 2000 as polls) |
+
 ## Tools for this area
 
 - `FreeBSD/docs/linuxkpi_fault_repro/`: LinuxKPI test module whose fault handler inserts, fails with SIGBUS, inserts then fails, or returns NOPAGE forever; `fault_test` and `spin_test` drive it in a bhyve guest (`FreeBSD/kern-test-vm`). Use it to measure any change to the LinuxKPI fault path before testing on GPU hardware.
