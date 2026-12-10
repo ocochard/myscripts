@@ -1,7 +1,6 @@
 # if_purgeaddrs(): use-after-free when an address add fails during destroy
 
-Patch: `if_purgeaddrs_uaf.patch` (sys/net/if.c), Drew Gallatin's fix
-630b60a2184a from ocafirmware branch NCD-10560-fix_race_in_if_purgeaddrs.
+Patch: `if_purgeaddrs_uaf.patch` (sys/net/if.c), fix by Drew Gallatin.
 Bugzilla PR 301108.
 Test-only fault injection: `if_purgeaddrs_uaf_inject.diff` (never commit).
 Guest test script: `if_purgeaddrs_uaf_run.sh` (run with ../kern-test-vm).
@@ -53,7 +52,7 @@ end, gets a NULL element and reads its `ifa_link` field at offset 0x28.
 
 Measured:
 
-- Jenkins: `sys/net/if_lagg_test:up_destroy_stress` panics about 1 run
+- CI: `sys/net/if_lagg_test:up_destroy_stress` panics about 1 run
   in 50 (60 s per run). Core: `fault virtual address = 0x28`, freed ifa
   (0xdeadc0de) not on `if_addrhead`.
 - bhyve guest, unpatched debug kernel, natural stress for 180 s: no
@@ -82,11 +81,9 @@ No code change. `git blame` shows the fall-through remove dates from
 commit since 2026-09-15 touches `if_purgeaddrs()`, `in_aifaddr_ioctl()`
 or `lagg_clone_destroy()`; the only sys/netinet/in.c change is
 4bb60157646d (OSIOCAIFADDR deprecation warning). The faulting kernel
-is a downstream build
-(merge 21550d239b03, not in this tree); the change that made the test
-fail more often changed the timing, and is still to be found in that
-merge's range. Not checked: which step of `in_aifaddr_ioctl()` fails on
-a dying lagg in the real run.
+is not built from this tree; the change that made the test fail more
+often changed the timing and is still to be found. Not checked: which
+step of `in_aifaddr_ioctl()` fails on a dying lagg in the real run.
 
 ## The fix
 
@@ -166,4 +163,4 @@ main 4482e5ea08a2.
 | patched + injection off | natural stress 180 s | no panic, 9020 up / 11328 destroy |
 
 Untested: INET6 addresses on the destroyed interface; non-amd64; the
-full kyua `if_lagg_test` suite; the downstream kernel from the core.
+full kyua `if_lagg_test` suite; the kernel of the original core.
