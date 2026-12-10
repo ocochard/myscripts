@@ -1,0 +1,42 @@
+From 08ae09df53e816c81624818b394e1df02b520a09 Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Thu, 10 Dec 2026 17:41:54 +0100
+Subject: [PATCH] LinuxKPI: 802.11: destroy the workqueue when the hw is freed
+
+linuxkpi_ieee80211_ifattach() allocates lhw->workq, but nothing
+destroys it, so every attach and detach leaked a taskqueue and its
+thread (one per kldload and kldunload of if_mt7925).
+
+mac80211 destroys it in ieee80211_unregister_hw(), but LinuxKPI's
+cancel of a delayed work whose timer is armed reads the workqueue, and
+drivers may cancel after unregistering (rtw89 ser_alarm_work), so
+destroy it in ieee80211_free_hw().  lhw->workq is NULL there when
+ifattach never ran, as after a failed mt7925 init.
+
+Fixes:		6b4cac814e32 ("LinuxKPI: add 802.11 compat code")
+---
+ sys/compat/linuxkpi/common/src/linux_80211.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/sys/compat/linuxkpi/common/src/linux_80211.c b/sys/compat/linuxkpi/common/src/linux_80211.c
+index 9d60902626fc..7ab6ae4c31b9 100644
+--- a/sys/compat/linuxkpi/common/src/linux_80211.c
++++ b/sys/compat/linuxkpi/common/src/linux_80211.c
+@@ -7289,6 +7289,14 @@ linuxkpi_ieee80211_iffree(struct ieee80211_hw *hw)
+ 	int ac;
+ 
+ 	lhw = HW_TO_LHW(hw);
++
++	/*
++	 * Not in ifdetach: drivers may still cancel delayed work queued here
++	 * after ieee80211_unregister_hw(), and that reads the workqueue.
++	 */
++	if (lhw->workq != NULL)
++		destroy_workqueue(lhw->workq);
++
+ 	free(lhw->ic, M_LKPI80211);
+ 	lhw->ic = NULL;
+ 
+-- 
+2.56.1
+

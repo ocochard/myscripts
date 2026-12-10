@@ -1,0 +1,81 @@
+From 2d367b866bf14bde0e6982b79775b8854f59393b Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Thu, 10 Dec 2026 17:41:38 +0100
+Subject: [PATCH 1/2] LinuxKPI: skbuff: fix the offset in skb_frag_address()
+
+frag->page + frag->offset stepped offset struct pages forward instead of
+offset bytes into the page, so skb_copy() and skb_linearize() copied a
+fragment with a nonzero offset from unrelated memory.
+
+Fixes:		2ab4a4195615 ("LinuxKPI: skbuff: add synchronization primitives and missing bits")
+---
+ sys/compat/linuxkpi/common/include/linux/skbuff.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/sys/compat/linuxkpi/common/include/linux/skbuff.h b/sys/compat/linuxkpi/common/include/linux/skbuff.h
+index 77ef47064fa5..7ce12f1eaa5a 100644
+--- a/sys/compat/linuxkpi/common/include/linux/skbuff.h
++++ b/sys/compat/linuxkpi/common/include/linux/skbuff.h
+@@ -922,7 +922,7 @@ static inline void *
+ skb_frag_address(const skb_frag_t *frag)
+ {
+ 	SKB_TRACE(frag);
+-	return (page_address(frag->page + frag->offset));
++	return ((uint8_t *)page_address(frag->page) + frag->offset);
+ }
+ 
+ static inline void
+-- 
+2.56.1
+
+
+From e8271c268de4757998cb8660a432f6bdeaf8a3d3 Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Thu, 10 Dec 2026 17:18:53 +0100
+Subject: [PATCH 2/2] LinuxKPI: skbuff: copy only the linear part in skb_copy()
+
+skb->len counts the fragments too: skb_copy() read data_len bytes past
+the linear data, then appended the fragments after that, so
+skb_linearize() of a nonlinear skb returned a corrupted skb, and wrote
+past the new buffer when data_len exceeded the tailroom.  mt76 calls
+skb_linearize() on every MCU event, nonlinear once an event spans two
+RX buffers.
+
+Fixes:		349b042b9005 ("LinuxKPI: skbuff: start implementing skb_copy()")
+---
+ sys/compat/linuxkpi/common/src/linux_skbuff.c | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/sys/compat/linuxkpi/common/src/linux_skbuff.c b/sys/compat/linuxkpi/common/src/linux_skbuff.c
+index 6908101f25af..9aa36a58998e 100644
+--- a/sys/compat/linuxkpi/common/src/linux_skbuff.c
++++ b/sys/compat/linuxkpi/common/src/linux_skbuff.c
+@@ -194,7 +194,7 @@ linuxkpi_skb_copy(const struct sk_buff *skb, gfp_t gfp)
+ 	struct sk_buff *new;
+ 	struct skb_shared_info *shinfo;
+ 	size_t len;
+-	unsigned int headroom;
++	unsigned int headlen, headroom;
+ 	uint16_t fragno, count;
+ 
+ 	/* Full buffer size + any fragments. */
+@@ -205,12 +205,13 @@ linuxkpi_skb_copy(const struct sk_buff *skb, gfp_t gfp)
+ 		return (NULL);
+ 
+ 	headroom = skb_headroom(skb);
++	headlen = skb->len - skb->data_len;
+ 	/* Fixup head and end. */
+ 	skb_reserve(new, headroom);	/* data and tail move headroom forward. */
+-	skb_put(new, skb->len);		/* tail and len get adjusted */
++	skb_put(new, headlen);		/* tail and len get adjusted */
+ 
+-	/* Copy data. */
+-	memcpy(new->head, skb->data - headroom, headroom + skb->len);
++	/* Copy the linear part; skb->len also counts the fragments. */
++	memcpy(new->head, skb->data - headroom, headroom + headlen);
+ 
+ 	/* Deal with fragments. */
+ 	shinfo = skb->shinfo;
+-- 
+2.56.1
+

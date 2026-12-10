@@ -22,3 +22,4 @@ amdgpio-intr	2	amdgpio-wake	-	branch not created yet
 mt7925	2	lkpi-mt7925	138	mt76 contrib part, ask bz first
 sound-firmware-cirrus	2	-	ports:20	ports tree; Forgejo deps #114, #116; lands before fwget-acpi; manu 11-22 comment is a notice, no answer needed
 evdev-hp-keys-fix	1	-	130	fixes the landed d34baf1b5ca0 (POSTCR: global AT table); reviewer wulf
+lkpi-skb-workq	1	-	139	LinuxKPI skb_frag_address/skb_copy and 802.11 workq leak; independent of #125, MFC candidate; reviewer bz
