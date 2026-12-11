@@ -1,8 +1,8 @@
 # virtual_oss: play a partial block instead of silence
 
 Patch: [virtual_oss_partial_read.patch](virtual_oss_partial_read.patch)
-(branch `virtual_oss-partial-read`, one line pair removed from
-`usr.sbin/virtual_oss/virtual_oss/ring.c`).
+(branch `virtual_oss-partial-read`, worktree `~/freebsd-src-voss` on
+ser6, one check removed from `usr.sbin/virtual_oss/virtual_oss/ring.c`).
 
 A Windows game run under Wine and streamed by Moonshine crackled through
 virtual_oss, and with some buffer sizes it had no sound at all. The
@@ -138,9 +138,29 @@ size"), so the queued length is always a whole number of frames and a
 partial read cannot swap channels. No new memory access: the loop is
 bounded by `vring_get_read()`, as before.
 
-The check came from upstream commit 4f5e93cc93b3 (2018, "Use ring
-buffers instead of block buffers"), which kept the old block semantics
-when rings replaced block buffers.
+**Why this is the root cause, not a workaround.** Two designs in the
+code disagree, and the check is the one that is wrong:
+
+- The check came from upstream (github.com/hselasky/virtual_oss)
+  commit 4f5e93cc93b3 (2018-09-13, "Use ring buffers instead of block
+  buffers"), written inverted (`total < ...`) and corrected the same day
+  in 85f11b0c45af ("Fix broken condition"). It carried the old block
+  buffers' all-or-nothing behaviour into the rings.
+- `vclient_read_linear()` came later, in b31b8e8 (2019-03-07, audio
+  master loopback `-L`, submitted by Richard Kralovic). It is written
+  for partial reads: it accumulates short reads and pads the rest of the
+  block with silence. With the check, `vring_read_linear()` returns 0 or
+  the whole block, so `total_read != 0 && total != 0` is never true: the
+  padding has been dead code since 2019.
+- The kernel's own software mixer behaves like the fixed code:
+  `feed_mixer_feed()` (`sys/dev/sound/pcm/feeder_mixer.c`) takes
+  whatever a channel has and pads the rest with silence, and a channel
+  starts on its first frame (`chn_start()`, threshold `pb->align`), not
+  after a block.
+
+The same check has a second symptom: the end of a stream that does not
+fill a last block is never played (a 30 ms sound at `-s 20ms` plays
+20 ms, see Tested).
 
 **Alternatives.**
 
@@ -198,8 +218,26 @@ Untested: the game at `-s 25ms` and `-s 40ms` with the patch;
 synchronized profiles (`virtual_oss_wait`); Bluetooth and sndio
 backends; recording (`rx`) paths, which this change does not touch.
 
+Reproduced again on ser6 (FreeBSD 16.0-CURRENT, src 6dc19a71f70c,
+2026-12-11), stock and patched virtual_oss built from the same tree,
+null backend:
+
+| test | stock | patched |
+|---|---|---|
+| `wine_model.py`, `-s 20ms` | clean | clean |
+| `wine_model.py`, `-s 25ms` | 99.7 % silent | clean |
+| `wine_model.py`, `-s 40ms` | no sound | clean |
+| `blockwriter.py`, blocking writes of 5 ms, 100 ms, and 10 ms at 44.1 kHz (resampled), `-s 8ms` and `20ms` | clean | clean |
+| `tail.py`, one 30 ms write at `-s 20ms` | 19 ms played | 29 ms played |
+
+(`tail.py` counts samples above 1 LSB, so zero crossings take about
+1 ms off both results.)
+
 ## Files
 
 - `virtual_oss_partial_read.patch`: the commit.
 - `wine_model.py`, `ab.sh`: client model and A/B driver, kept in
   `FreeBSD/docs/virtual_oss_partial_read/`.
+- `blockwriter.py` (regression check, ordinary blocking writer) and
+  `tail.py` (stream tail), same directory. Run each against a private
+  instance as in `ab.sh`.
