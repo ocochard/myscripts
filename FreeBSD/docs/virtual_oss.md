@@ -141,10 +141,11 @@ Fixes:
   `/etc/rc.d/virtual_oss`, so every user gets a buffer close to the
   kernel's.
 - virtual_oss itself: `-s` sets both the mixing block and the buffer a
-  client gets by default (two blocks). Giving clients more blocks by
-  default, about 40 ms like the kernel, would keep a short mixing block
-  without starving programs that do not ask for a size. Not checked in
-  the virtual_oss source yet.
+  client gets by default: two blocks, hardcoded in
+  `vclient_setup_buffers()` (`usr.sbin/virtual_oss/virtual_oss/main.c`).
+  Giving clients more blocks by default, about 40 ms like the kernel,
+  would keep a short mixing block without starving programs that do not
+  ask for a size.
 
 `-s 20ms` is not enough for every game. Sirens Well (UE 5.5) under
 wine-proton 11.0.3 still crackled with it: 10 s from `/dev/dsp.loop` had
@@ -230,19 +231,32 @@ virtual_oss_dsp="-S -C 2 -c 2 -r 48000 -b 24 -s 20ms -i 8 -R /dev/null -P /dev/d
 `hw.snd.default_unit`.
 
 Applied on the framework on 2026-11-20: `hdac1` went from 937 to 187
-interrupts a second, a client gets 40 ms of buffer, and the game sound
+interrupts a second, a client gets 40 ms of buffer, and Cyberpunk 2077
 streamed by Moonshine has no more gaps.
+
+`-s 20ms` alone is not enough for games whose audio buffer is close to
+one block (Sirens Well, Problem 2): those also need the virtual_oss
+patch from [virtual_oss_partial_read.md](virtual_oss_partial_read.md),
+or a larger buffer in the game's own config. Do not raise `-s` above
+20 ms for Wine games without the patch: at 25 ms and more they go
+silent.
 
 Without any sound card (no local sound, no hdac interrupts at all),
 virtual_oss can run with `-f /dev/null` and a loopback master device
 (`-L`); not tested here.
 
+## Upstream status
+
+| Fix | Where | Status |
+|---|---|---|
+| Partial block instead of silence (`ring.c`) | FreeBSD src, `usr.sbin/virtual_oss` | patch written ([virtual_oss_partial_read.patch](virtual_oss_partial_read.patch)), not submitted |
+| Default arguments: no permanent recording, larger `-s` | FreeBSD src, `libexec/rc/rc.d/virtual_oss` | not written |
+| Larger default client buffer (more than two blocks) | FreeBSD src, `usr.sbin/virtual_oss/virtual_oss/main.c` | not written |
+| wineoss default device that is not a kernel device | Wine, `dlls/wineoss.drv/oss.c` | commit `e09a9985bb9` in `~/wine`, not submitted |
+| Same, wine-proton port | FreeBSD ports, `emulators/wine-proton` | local port patch only, not submitted |
+| wineoss reports a constant 10 ms period (`def_period`) | Wine, `dlls/wineoss.drv/oss.c` | not written |
+
 ## Not done
 
-- Measure the power of the playback-only configuration.
-- A FreeBSD bug report on the default arguments in
-  `/etc/rc.d/virtual_oss`: recording permanently costs about 750
-  interrupts a second on every machine that enables the service, and the
-  16 ms default buffer is a third of what a kernel device gives.
-- Read the virtual_oss source to see how the client's default buffer is
-  derived from `-s`.
+- Measure the power of the playback-only configuration (only "running"
+  against "stopped" is measured).

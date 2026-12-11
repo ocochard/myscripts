@@ -1,13 +1,14 @@
 #!/bin/sh
-# Record Xorg screen + game audio (via a virtual_oss loopback on /dev/dsp.rec)
+# Record Xorg screen + game audio (via a virtual_oss loopback on /dev/dsp.loop)
 # for a fixed duration, then mux video and audio into a single demo.mkv.
 #
 # Audio and video are captured with two separate ffmpeg processes: a single
 # ffmpeg process reading x11grab and oss together starves the audio thread,
 # producing periodic silent gaps in the output.
 #
-# Requires: ffmpeg, and virtual_oss already running with a /dev/dsp.rec
-# loopback tap (see virtual_oss(8)).
+# Requires: ffmpeg, and virtual_oss already running with a /dev/dsp.loop
+# loopback tap, as the default configuration of /etc/rc.d/virtual_oss creates
+# (see virtual_oss(8) and docs/virtual_oss.md).
 
 set -e
 
@@ -49,10 +50,12 @@ detect_resolution
 
 VIDEO_SIZE=${VIDEO_SIZE:-$DETECTED_VIDEO_SIZE}
 FRAMERATE=${FRAMERATE:-15}
-AUDIO_DEV=${AUDIO_DEV:-/dev/dsp.rec}
+AUDIO_DEV=${AUDIO_DEV:-/dev/dsp.loop}
 OUTPUT=${OUTPUT:-demo.mkv}
 
-VOSS_EXAMPLE='virtual_oss -C 2 -c 2 -r 48000 -b 16 -s 200ms -f /dev/dsp3 -d dsp -l dsp.rec -M o,0,0,0,0,0 -M o,1,1,0,0,0 -t vdsp.ctl -B'
+# Playback only (-R /dev/null: no permanent microphone recording) and a 20 ms
+# block: a larger block starves Wine games (docs/virtual_oss.md).
+VOSS_EXAMPLE="virtual_oss -S -C 2 -c 2 -r 48000 -b 24 -s 20ms -i 8 -R /dev/null -P /dev/dsp$(sysctl -n hw.snd.default_unit 2>/dev/null || echo 0) -d dsp -l dsp.loop -t vdsp.ctl -B"
 
 check_oss () {
 	if ! pgrep -qx virtual_oss; then
