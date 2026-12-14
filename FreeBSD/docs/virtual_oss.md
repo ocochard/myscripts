@@ -143,9 +143,16 @@ Fixes:
 - virtual_oss itself: `-s` sets both the mixing block and the buffer a
   client gets by default: two blocks, hardcoded in
   `vclient_setup_buffers()` (`usr.sbin/virtual_oss/virtual_oss/main.c`).
-  Giving clients more blocks by default, about 40 ms like the kernel,
-  would keep a short mixing block without starving programs that do not
-  ask for a size.
+  Giving clients more blocks by default was the first idea; it turned out
+  not to be needed (next paragraph).
+
+Root cause, found later: the gaps came from the mixer skipping a client
+with less than one block queued (see
+[virtual_oss_partial_read.md](virtual_oss_partial_read.md)), not from
+the buffer size itself. With patch 0002 of the series below, the Wine
+client model is clean at the default `-s 8ms` (stock: 235 silent runs,
+18.9 % silent, in 10 s; ser6, 2026-12-15). Not yet confirmed with the
+real game.
 
 `-s 20ms` is not enough for every game. Sirens Well (UE 5.5) under
 wine-proton 11.0.3 still crackled with it: 10 s from `/dev/dsp.loop` had
@@ -262,9 +269,10 @@ three times the latency it was told (120 ms instead of 40 ms at
 `fragstotal * fragsize`, which OSS programs do not expect. Programs that
 size their writes from `GETOSPACE`, as Wine does, are not affected.
 
-Fix direction, not written: make `write()` block on the same condition
-as `GETOSPACE` and `poll()` (queued output, both rings, at least the
-advertised buffer) instead of on `tx_ring[1]` alone.
+Fixed by patch 0003 of the series below: `write()` now limits each copy
+to the free space computed as `GETOSPACE` and `poll()` do (both rings).
+Blocking writers of 5 ms to 100 ms chunks, at 48 kHz and resampled from
+44.1 kHz, played without a gap in 30 runs at `-s 20ms`.
 
 ## Recommended settings
 
@@ -296,18 +304,42 @@ virtual_oss can run with `-f /dev/null` and a loopback master device
 
 ## Upstream status
 
+The virtual_oss fixes form one series on FreeBSD main, in
+[virtual_oss_patches/](virtual_oss_patches/) (`git format-patch`,
+branch `virtual_oss-series` in the worktree `~/freebsd-src-voss` on
+ser6). Patch 0001 adds the first virtual_oss regression tests, with
+each bug below as an expected failure; each fix removes its test's
+expected failure. Every commit of the series builds and passes the
+suite (expected failures 5, 3, 2, 1, 0).
+
+| # | Bug | Patch | Test case | Status |
+|---|---|---|---|---|
+| 0001 | No virtual_oss tests at all | [0001](virtual_oss_patches/0001-virtual_oss-8-Add-regression-tests.patch) | 12 cases, ATF C | ready, not submitted |
+| 0002 | Mixer skips a client short of one block: one-block gaps, Wine deadlock, stream tail never played (Problems 2 and the partial read) | [0002](virtual_oss_patches/0002-virtual_oss-8-Consume-a-partial-block-instead-of-ski.patch) | `partial_block_played`, `underrun_frees_buffer`, `stream_start_not_split` | ready, not submitted |
+| 0003 | `write()` accepts 3 times the reported buffer (Problem 4) | [0003](virtual_oss_patches/0003-virtual_oss-8-Do-not-queue-more-than-the-reported-bu.patch) | `nonblock_write_bounded` | ready, not submitted |
+| 0004 | `SNDCTL_AUDIOINFO` ignores `ai.dev` | [0004](virtual_oss_patches/0004-virtual_oss-8-Reject-device-numbers-SNDCTL_SYSINFO-d.patch) | `audioinfo_dev_range` | ready, not submitted |
+| 0005 | Playback filter (`-G`) stops with the data: its last samples are lost or played late | [0005](virtual_oss_patches/0005-virtual_oss-8-Keep-the-playback-filter-running-to-th.patch) | `filter_keeps_samples` | ready, not submitted |
+
+To apply and test on a FreeBSD main tree (needs `cuse` and `snd_dummy`
+loaded, run as root):
+
+```sh
+git am virtual_oss_patches/*.patch
+make -C usr.sbin/virtual_oss all install
+make -C usr.sbin/virtual_oss/tests all install
+kyua test -k /usr/tests/usr.sbin/virtual_oss/Kyuafile
+```
+
+Not in the series:
+
 | Fix | Where | Status |
 |---|---|---|
-| Partial block instead of silence (`ring.c`) | FreeBSD src, `usr.sbin/virtual_oss` | patch ready ([virtual_oss_partial_read.patch](virtual_oss_partial_read.patch)), retested on ser6 2026-12-11, not submitted |
-| Default arguments: no permanent recording, larger `-s` | FreeBSD src, `libexec/rc/rc.d/virtual_oss` | not written |
-| Larger default client buffer (more than two blocks) | FreeBSD src, `usr.sbin/virtual_oss/virtual_oss/main.c` | not written |
+| Permanent microphone recording (Problem 1) | `libexec/rc/rc.d/virtual_oss` defaults, or virtual_oss recording on demand | not written: changing the default removes recording from `/dev/dsp`, recording on demand needs a design; to decide |
+| Larger default client buffer, larger default `-s` | virtual_oss, rc.d | dropped: 0002 removes the gaps at `-s 8ms` in the model |
 | `SNDCTL_SYSINFO`/`SNDCTL_AUDIOINFO` list the userspace devices sndstat already knows (Problem 3 root cause) | FreeBSD src, `sys/dev/sound/pcm/dsp.c` | not written; device numbering to agree with the sound maintainer first |
-| virtual_oss `SNDCTL_AUDIOINFO` ignores `ai->dev` and always describes itself | FreeBSD src, `virtual_oss/main.c` | seen in the code, not written |
 | Optional safety net: wineoss lists the default device when it is not a kernel device | Wine, `dlls/wineoss.drv/oss.c` | commit `e09a9985bb9` in `~/wine`, not submitted; not needed once the kernel lists userspace devices |
 | Same, wine-proton port | FreeBSD ports, `emulators/wine-proton` | local port patch only, keep until the kernel fix ships |
 | Low priority: wineoss reports a constant 10 ms period (`def_period`) | Wine, `dlls/wineoss.drv/oss.c` | not written; causes none of the bugs seen |
-| `write()` accepts 3 times the advertised buffer (Problem 4) | FreeBSD src, `virtual_oss/main.c` | measured, fix not written |
-| Equalizer skips the silence padded after an underrun | FreeBSD src, `virtual_oss/virtual_oss.c`, `vclient_read_linear()` | suspected from the code, not tested; matters only with a playback filter (`-G`, loaded by virtual_equalizer(8)) |
 
 ## Not done
 

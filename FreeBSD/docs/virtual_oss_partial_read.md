@@ -1,8 +1,10 @@
 # virtual_oss: play a partial block instead of silence
 
-Patch: [virtual_oss_partial_read.patch](virtual_oss_partial_read.patch)
-(branch `virtual_oss-partial-read`, worktree `~/freebsd-src-voss` on
-ser6, one check removed from `usr.sbin/virtual_oss/virtual_oss/ring.c`).
+Patch: [0002](virtual_oss_patches/0002-virtual_oss-8-Consume-a-partial-block-instead-of-ski.patch)
+of the virtual_oss series (see [virtual_oss.md](virtual_oss.md),
+"Upstream status"): the check removed from
+`usr.sbin/virtual_oss/virtual_oss/ring.c`, plus a start period for new
+streams in `vclient_read_linear()` (see "Stream start" below).
 
 A Windows game run under Wine and streamed by Moonshine crackled through
 virtual_oss, and with some buffer sizes it had no sound at all. The
@@ -185,6 +187,27 @@ of a block, the padded silence goes through the mixing path and can
 come out as -1 (one least significant bit, about -90 dBFS) rather than
 exact 0 on the loopback; inaudible.
 
+## Stream start
+
+Removing the check alone has a side effect, found on 2026-12-15. The
+all-or-nothing check also kept the start of a stream whole: a client was
+not played until it had queued a whole block. With partial reads, a
+mixing period that falls between a client's first two `write()` calls
+plays the first chunk, then silence.
+
+Measured with `startrace.py` (write 5 ms, pause 15 ms, write 100 ms) at
+`-s 20ms`: stock no gap in 8 of 8 runs; check removed only, a 15 ms gap
+in 8 of 8 runs. A blocking writer at full speed hit the same race now
+and then (3 runs in 45 with a short gap; stock 0 in 20).
+
+The patch therefore gives a client that was idle one mixing period to
+queue a whole block before playing what it has; a period with nothing
+queued makes it idle again. The start delay is bounded to one period,
+where the old check could wait forever (the Wine deadlock). With it:
+`startrace.py` no gap at `-s 8ms`, `20ms`, `25ms`, `40ms`; blockwriter 0
+gaps in 25 runs; the Wine model clean at all four sizes. The test case
+`stream_start_not_split` covers it.
+
 ## Tested
 
 Framework laptop, FreeBSD 16.0-CURRENT main-n291187, Realtek ALC623,
@@ -235,9 +258,14 @@ null backend:
 
 ## Files
 
-- `virtual_oss_partial_read.patch`: the commit.
+- The patch: `virtual_oss_patches/0002-*.patch` (the earlier
+  `virtual_oss_partial_read.patch`, without the stream start period, is
+  replaced by it).
 - `wine_model.py`, `ab.sh`: client model and A/B driver, kept in
   `FreeBSD/docs/virtual_oss_partial_read/`.
 - `blockwriter.py` (regression check, ordinary blocking writer) and
-  `tail.py` (stream tail), same directory. Run each against a private
-  instance as in `ab.sh`.
+  `tail.py` (stream tail), `startrace.py` (stream start race),
+  `overfill.py` (write() bound) and `filtertail.py` (playback filter
+  tail, needs `-G 256 -d vt -G 0`), same directory. Run each against a
+  private instance as in `ab.sh`. The regression tests in patch 0001
+  cover the same cases without a sound card.

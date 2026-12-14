@@ -1,0 +1,572 @@
+From b4cd79a87733650c646b39ab6b72183ee59155c9 Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Tue, 15 Dec 2026 00:04:05 +0100
+Subject: [PATCH 1/5] virtual_oss(8): Add regression tests
+
+virtual_oss had no tests.  Each test case starts a private instance on
+the null backend (-f /dev/null), so no sound card is needed, and talks
+to it through its OSS device and its loopback device.  The tests need
+cuse(3) and, for /dev/sndstat, sound(4), loaded here through snd_dummy
+as the other sound tests do.
+
+Covered: device creation, sndstat(4) registration, SNDCTL_ENGINEINFO,
+the initial SNDCTL_DSP_GETOSPACE, whole blocks reaching the loopback,
+EAGAIN on a full non-blocking device, and a stream that starts with
+less than one block being played without a gap.
+
+Five test cases document known bugs and are expected to fail:
+- audioinfo_dev_range: SNDCTL_AUDIOINFO ignores the requested device.
+- nonblock_write_bounded: write() accepts three times the buffer
+  reported by SNDCTL_DSP_GETOSPACE.
+- partial_block_played, underrun_frees_buffer: the mixer skips a client
+  with less than one block queued, so its samples are not played and
+  its buffer does not drain.
+- filter_keeps_samples: with a playback filter (-G), the filter only
+  runs on queued samples, so the last ones stay in it when the stream
+  stops.
+
+The binary under test can be changed with the "virtual_oss"
+configuration variable.
+---
+ etc/mtree/BSD.tests.dist                      |   2 +
+ usr.sbin/virtual_oss/Makefile                 |   2 +
+ usr.sbin/virtual_oss/tests/Makefile           |   8 +
+ usr.sbin/virtual_oss/tests/virtual_oss_test.c | 485 ++++++++++++++++++
+ 4 files changed, 497 insertions(+)
+ create mode 100644 usr.sbin/virtual_oss/tests/Makefile
+ create mode 100644 usr.sbin/virtual_oss/tests/virtual_oss_test.c
+
+diff --git a/etc/mtree/BSD.tests.dist b/etc/mtree/BSD.tests.dist
+index e828cfd3cc56..6b1731c981ae 100644
+--- a/etc/mtree/BSD.tests.dist
++++ b/etc/mtree/BSD.tests.dist
+@@ -1343,6 +1343,8 @@
+         ..
+         traceroute
+         ..
++        virtual_oss
++        ..
+         zonectl
+         ..
+     ..
+diff --git a/usr.sbin/virtual_oss/Makefile b/usr.sbin/virtual_oss/Makefile
+index a7d6ad80513d..7a6393a81b0c 100644
+--- a/usr.sbin/virtual_oss/Makefile
++++ b/usr.sbin/virtual_oss/Makefile
+@@ -5,6 +5,8 @@ SUBDIR+= virtual_oss_cmd \
+ 
+ SUBDIR.${MK_BLUETOOTH}+= virtual_bt_speaker
+ 
++SUBDIR.${MK_TESTS}+= tests
++
+ SUBDIR_PARALLEL=
+ 
+ .include <bsd.subdir.mk>
+diff --git a/usr.sbin/virtual_oss/tests/Makefile b/usr.sbin/virtual_oss/tests/Makefile
+new file mode 100644
+index 000000000000..01a06c25cd31
+--- /dev/null
++++ b/usr.sbin/virtual_oss/tests/Makefile
+@@ -0,0 +1,8 @@
++PACKAGE=	tests
++
++ATF_TESTS_C=	virtual_oss_test
++
++CFLAGS+=	-I${SRCTOP}/usr.sbin/virtual_oss/virtual_oss
++LIBADD=		pthread
++
++.include <bsd.test.mk>
+diff --git a/usr.sbin/virtual_oss/tests/virtual_oss_test.c b/usr.sbin/virtual_oss/tests/virtual_oss_test.c
+new file mode 100644
+index 000000000000..7b0732700c37
+--- /dev/null
++++ b/usr.sbin/virtual_oss/tests/virtual_oss_test.c
+@@ -0,0 +1,485 @@
++/*-
++ * SPDX-License-Identifier: BSD-2-Clause
++ *
++ * Copyright (c) 2026 Olivier Cochard <olivier@FreeBSD.org>
++ */
++
++/*
++ * Each test case runs a private virtual_oss(8) instance on the null backend
++ * (-f /dev/null), so no sound card is needed, and talks to it through its
++ * OSS device and its loopback device.  The binary under test can be changed
++ * with the "virtual_oss" configuration variable, for example:
++ *
++ *   kyua test -v test_suites.FreeBSD.virtual_oss=/path/to/virtual_oss
++ */
++
++#include <sys/types.h>
++#include <sys/procctl.h>
++#include <sys/soundcard.h>
++#include <sys/wait.h>
++
++#include <atf-c.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <pthread.h>
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "virtual_oss.h"
++
++#define	RATE		48000
++#define	CHANNELS	2
++#define	FRAME_BYTES	(CHANNELS * 2)	/* AFMT_S16_LE */
++#define	TONE		0x1000
++#define	FILTER_SIZE	256	/* samples, a power of two */
++
++static pid_t voss_pid = -1;
++static char dsp_name[32];
++static char dsp_path[64];
++static char loop_path[64];
++
++static void
++voss_stop(void)
++{
++	if (voss_pid > 0) {
++		kill(voss_pid, SIGTERM);
++		waitpid(voss_pid, NULL, 0);
++		voss_pid = -1;
++	}
++}
++
++/*
++ * Start virtual_oss with a mixing block of block_ms milliseconds and, if
++ * filter is not zero, a playback filter of that many samples on the main
++ * device, then wait for its devices to appear.
++ */
++static void
++voss_start_filter(const atf_tc_t *tc, int block_ms, int filter)
++{
++	const char *bin;
++	char loop[48], ctl[48], block[16], fsize[16];
++	int i, pdeathsig;
++
++	bin = atf_tc_get_config_var_wd(tc, "virtual_oss",
++	    "/usr/sbin/virtual_oss");
++	snprintf(dsp_name, sizeof(dsp_name), "voss_test.%d", (int)getpid());
++	snprintf(loop, sizeof(loop), "%s.loop", dsp_name);
++	snprintf(ctl, sizeof(ctl), "%s.ctl", dsp_name);
++	snprintf(block, sizeof(block), "%dms", block_ms);
++	snprintf(fsize, sizeof(fsize), "%d", filter);
++	snprintf(dsp_path, sizeof(dsp_path), "/dev/%s", dsp_name);
++	snprintf(loop_path, sizeof(loop_path), "/dev/%s", loop);
++
++	voss_pid = fork();
++	ATF_REQUIRE(voss_pid != -1);
++	if (voss_pid == 0) {
++		/* Do not outlive the test program. */
++		pdeathsig = SIGTERM;
++		(void)procctl(P_PID, 0, PROC_PDEATHSIG_CTL, &pdeathsig);
++		execl(bin, bin, "-S", "-C", "2", "-c", "2", "-r", "48000", "-b",
++		    "16", "-s", block, "-f", "/dev/null", "-G", fsize, "-d",
++		    dsp_name, "-G", "0", "-l", loop, "-t", ctl, (char *)NULL);
++		_exit(127);
++	}
++	atexit(voss_stop);
++
++	for (i = 0; i != 50; i++) {
++		if (access(dsp_path, F_OK) == 0 && access(loop_path, F_OK) == 0)
++			return;
++		usleep(100000);
++	}
++	atf_tc_fail("virtual_oss (%s) did not create %s", bin, dsp_path);
++}
++
++static void
++voss_start(const atf_tc_t *tc, int block_ms)
++{
++	voss_start_filter(tc, block_ms, 0);
++}
++
++static int
++dsp_open(const char *path, int flags)
++{
++	int fd, val;
++
++	fd = open(path, flags);
++	ATF_REQUIRE_MSG(fd != -1, "open %s: %s", path, strerror(errno));
++	val = AFMT_S16_LE;
++	ATF_REQUIRE(ioctl(fd, SNDCTL_DSP_SETFMT, &val) == 0);
++	ATF_REQUIRE_EQ(val, AFMT_S16_LE);
++	val = CHANNELS;
++	ATF_REQUIRE(ioctl(fd, SNDCTL_DSP_CHANNELS, &val) == 0);
++	ATF_REQUIRE_EQ(val, CHANNELS);
++	val = RATE;
++	ATF_REQUIRE(ioctl(fd, SNDCTL_DSP_SPEED, &val) == 0);
++	ATF_REQUIRE_EQ(val, RATE);
++	return (fd);
++}
++
++static void
++write_tone(int fd, size_t frames)
++{
++	int16_t *buf;
++	size_t i, len;
++	ssize_t n;
++
++	len = frames * FRAME_BYTES;
++	buf = malloc(len);
++	ATF_REQUIRE(buf != NULL);
++	for (i = 0; i != frames * CHANNELS; i++)
++		buf[i] = TONE;
++	n = write(fd, buf, len);
++	ATF_REQUIRE_MSG(n == (ssize_t)len, "write: %zd of %zu bytes", n, len);
++	free(buf);
++}
++
++struct recorder {
++	int		fd;
++	volatile int	stop;
++	size_t		loud;		/* frames carrying the tone */
++	size_t		gap;		/* longest silence between two tones */
++	pthread_t	thr;
++};
++
++static void *
++recorder_run(void *arg)
++{
++	struct recorder *rec = arg;
++	int16_t buf[480 * CHANNELS];
++	size_t i, silent;
++	ssize_t n;
++
++	silent = 0;
++	while (!rec->stop) {
++		n = read(rec->fd, buf, sizeof(buf));
++		if (n <= 0)
++			break;
++		for (i = 0; i != (size_t)n / FRAME_BYTES; i++) {
++			if (buf[i * CHANNELS] > TONE / 2) {
++				if (rec->loud != 0 && silent > rec->gap)
++					rec->gap = silent;
++				rec->loud++;
++				silent = 0;
++			} else {
++				silent++;
++			}
++		}
++	}
++	return (NULL);
++}
++
++static void
++record_start(struct recorder *rec)
++{
++	memset(rec, 0, sizeof(*rec));
++	rec->fd = dsp_open(loop_path, O_RDONLY);
++	ATF_REQUIRE(pthread_create(&rec->thr, NULL, recorder_run, rec) == 0);
++	usleep(100000);
++}
++
++static void
++record_stop(struct recorder *rec)
++{
++	/* Let what was written come out of the loopback first. */
++	usleep(400000);
++	rec->stop = 1;
++	ATF_REQUIRE(pthread_join(rec->thr, NULL) == 0);
++	close(rec->fd);
++}
++
++/*
++ * Write a tone of "frames" frames to the main device and return how many
++ * frames of it come out of the loopback device.
++ */
++static size_t
++play_and_record(size_t frames)
++{
++	struct recorder rec;
++	int dsp;
++
++	record_start(&rec);
++	dsp = dsp_open(dsp_path, O_WRONLY);
++	write_tone(dsp, frames);
++	record_stop(&rec);
++	close(dsp);
++	return (rec.loud);
++}
++
++#define	VOSS_TC_HEAD(name, descr)					\
++ATF_TC(name);								\
++ATF_TC_HEAD(name, tc)							\
++{									\
++	atf_tc_set_md_var(tc, "descr", descr);				\
++	atf_tc_set_md_var(tc, "require.kmods", "cuse snd_dummy");	\
++	atf_tc_set_md_var(tc, "require.user", "root");			\
++	atf_tc_set_md_var(tc, "timeout", "30");				\
++}
++
++VOSS_TC_HEAD(devices_created,
++    "virtual_oss creates its OSS and loopback devices");
++ATF_TC_BODY(devices_created, tc)
++{
++	voss_start(tc, 20);
++}
++
++VOSS_TC_HEAD(sndstat_lists_device,
++    "virtual_oss registers its devices with sndstat(4)");
++ATF_TC_BODY(sndstat_lists_device, tc)
++{
++	char buf[4096], want[64];
++	ssize_t n;
++	int fd;
++
++	voss_start(tc, 20);
++	fd = open("/dev/sndstat", O_RDONLY);
++	ATF_REQUIRE(fd != -1);
++	n = read(fd, buf, sizeof(buf) - 1);
++	close(fd);
++	ATF_REQUIRE(n > 0);
++	buf[n] = '\0';
++	snprintf(want, sizeof(want), "%s: <virtual_oss device>", dsp_name);
++	ATF_REQUIRE_MSG(strstr(buf, want) != NULL, "\"%s\" not in:\n%s", want,
++	    buf);
++}
++
++VOSS_TC_HEAD(engineinfo_devnode,
++    "SNDCTL_ENGINEINFO returns the device node of the device");
++ATF_TC_BODY(engineinfo_devnode, tc)
++{
++	oss_audioinfo ai;
++	int dsp;
++
++	voss_start(tc, 20);
++	dsp = dsp_open(dsp_path, O_WRONLY);
++	memset(&ai, 0, sizeof(ai));
++	ai.dev = -1;
++	ATF_REQUIRE(ioctl(dsp, SNDCTL_ENGINEINFO, &ai) == 0);
++	close(dsp);
++	ATF_REQUIRE_STREQ(ai.devnode, dsp_path);
++}
++
++VOSS_TC_HEAD(audioinfo_dev_range,
++    "SNDCTL_AUDIOINFO rejects a device number SNDCTL_SYSINFO does "
++    "not report");
++ATF_TC_BODY(audioinfo_dev_range, tc)
++{
++	oss_sysinfo si;
++	oss_audioinfo ai;
++	int dsp, error;
++
++	voss_start(tc, 20);
++	dsp = dsp_open(dsp_path, O_WRONLY);
++	ATF_REQUIRE(ioctl(dsp, SNDCTL_SYSINFO, &si) == 0);
++	memset(&ai, 0, sizeof(ai));
++	ai.dev = si.numaudios;
++	error = ioctl(dsp, SNDCTL_AUDIOINFO, &ai);
++	close(dsp);
++	atf_tc_expect_fail("virtual_oss ignores ai.dev and describes itself");
++	ATF_REQUIRE_MSG(error == -1 && errno == EINVAL,
++	    "SNDCTL_AUDIOINFO for device %d of %d succeeded (%s)", si.numaudios,
++	    si.numaudios, ai.devnode);
++}
++
++VOSS_TC_HEAD(ospace_empty,
++    "SNDCTL_DSP_GETOSPACE reports an empty buffer of two blocks after "
++    "open");
++ATF_TC_BODY(ospace_empty, tc)
++{
++	audio_buf_info info;
++	int dsp;
++
++	voss_start(tc, 20);
++	dsp = dsp_open(dsp_path, O_WRONLY);
++	ATF_REQUIRE(ioctl(dsp, SNDCTL_DSP_GETOSPACE, &info) == 0);
++	close(dsp);
++	ATF_REQUIRE_EQ(info.fragsize, RATE / 50 * FRAME_BYTES);
++	ATF_REQUIRE_EQ(info.fragstotal, 2);
++	ATF_REQUIRE_EQ(info.bytes, info.fragstotal * info.fragsize);
++}
++
++VOSS_TC_HEAD(whole_blocks_played,
++    "Whole mixing blocks written to the device come out of the loopback");
++ATF_TC_BODY(whole_blocks_played, tc)
++{
++	size_t played, written;
++
++	voss_start(tc, 20);
++	written = 2 * (RATE / 50);
++	played = play_and_record(written);
++	ATF_REQUIRE_MSG(played >= written - written / 50,
++	    "wrote %zu frames, %zu played", written, played);
++}
++
++VOSS_TC_HEAD(nonblock_write_full,
++    "A non-blocking write to a full device fails with EAGAIN");
++ATF_TC_BODY(nonblock_write_full, tc)
++{
++	char buf[256];
++	ssize_t n;
++	int dsp, i;
++
++	voss_start(tc, 20);
++	dsp = dsp_open(dsp_path, O_WRONLY | O_NONBLOCK);
++	memset(buf, 0, sizeof(buf));
++	for (i = 0; i != 10000; i++) {
++		n = write(dsp, buf, sizeof(buf));
++		if (n == -1)
++			break;
++	}
++	close(dsp);
++	ATF_REQUIRE_ERRNO(EAGAIN, n == -1);
++}
++
++VOSS_TC_HEAD(nonblock_write_bounded,
++    "A non-blocking writer cannot queue more than the buffer reported "
++    "by SNDCTL_DSP_GETOSPACE");
++ATF_TC_BODY(nonblock_write_bounded, tc)
++{
++	audio_buf_info info;
++	char buf[256];
++	size_t accepted;
++	ssize_t n;
++	int dsp, limit;
++
++	voss_start(tc, 20);
++	dsp = dsp_open(dsp_path, O_WRONLY | O_NONBLOCK);
++	ATF_REQUIRE(ioctl(dsp, SNDCTL_DSP_GETOSPACE, &info) == 0);
++	memset(buf, 0, sizeof(buf));
++	accepted = 0;
++	while ((n = write(dsp, buf, sizeof(buf))) > 0)
++		accepted += n;
++	close(dsp);
++
++	/* Allow for one block played while filling. */
++	limit = (info.fragstotal + 1) * info.fragsize;
++	atf_tc_expect_fail("write() queues into the internal ring as well, "
++	    "up to three times the reported buffer");
++	ATF_REQUIRE_MSG(accepted <= (size_t)limit,
++	    "accepted %zu bytes, buffer is %d bytes", accepted,
++	    info.fragstotal * info.fragsize);
++}
++
++VOSS_TC_HEAD(partial_block_played,
++    "Samples short of a whole mixing block are played");
++ATF_TC_BODY(partial_block_played, tc)
++{
++	size_t played, written;
++
++	voss_start(tc, 20);
++	written = (RATE / 50) * 3 / 2;	/* 1.5 blocks */
++	played = play_and_record(written);
++	atf_tc_expect_fail("the mixer skips a client with less than one "
++	    "block queued");
++	ATF_REQUIRE_MSG(played >= written - written / 50,
++	    "wrote %zu frames, %zu played", written, played);
++}
++
++VOSS_TC_HEAD(underrun_frees_buffer,
++    "Samples short of a whole mixing block are consumed, so the free "
++    "space reported by SNDCTL_DSP_GETOSPACE grows back");
++ATF_TC_BODY(underrun_frees_buffer, tc)
++{
++	audio_buf_info info;
++	int dsp;
++
++	voss_start(tc, 40);
++	dsp = dsp_open(dsp_path, O_WRONLY);
++
++	/* Queue half a block, then wait for several block periods. */
++	write_tone(dsp, RATE / 50);
++	usleep(250000);
++
++	ATF_REQUIRE(ioctl(dsp, SNDCTL_DSP_GETOSPACE, &info) == 0);
++	close(dsp);
++	atf_tc_expect_fail("the mixer skips a client with less than one "
++	    "block queued");
++	ATF_REQUIRE_MSG(info.bytes == info.fragstotal * info.fragsize,
++	    "%d of %d bytes free", info.bytes, info.fragstotal * info.fragsize);
++}
++
++VOSS_TC_HEAD(stream_start_not_split,
++    "A stream that starts with less than one block and completes it "
++    "within one mixing period is played without a gap");
++ATF_TC_BODY(stream_start_not_split, tc)
++{
++	struct recorder rec;
++	int dsp, i;
++
++	voss_start(tc, 40);
++
++	/*
++	 * Each try starts a new stream: 5 ms, a pause shorter than one
++	 * 40 ms block, then 100 ms.  The mixer may run during the pause.
++	 */
++	for (i = 0; i != 4; i++) {
++		record_start(&rec);
++		dsp = dsp_open(dsp_path, O_WRONLY);
++		write_tone(dsp, RATE / 200);
++		usleep(25000);
++		write_tone(dsp, RATE / 10);
++		record_stop(&rec);
++		close(dsp);
++		ATF_REQUIRE_MSG(rec.gap < RATE / 1000,
++		    "try %d: %zu ms of silence inside the stream", i,
++		    rec.gap * 1000 / RATE);
++	}
++}
++
++VOSS_TC_HEAD(filter_keeps_samples,
++    "A playback filter (-G) plays every sample of a stream that ends "
++    "inside a mixing block");
++ATF_TC_BODY(filter_keeps_samples, tc)
++{
++	struct virtual_oss_fir_filter fir;
++	double identity[FILTER_SIZE];
++	char ctl[64];
++	size_t played, written;
++	int ch, error, fd;
++
++	voss_start_filter(tc, 20, FILTER_SIZE);
++
++	/* Identity filter: the output is the input delayed by its size. */
++	memset(identity, 0, sizeof(identity));
++	identity[0] = 1.0;
++	snprintf(ctl, sizeof(ctl), "/dev/%s.ctl", dsp_name);
++	fd = open(ctl, O_RDWR);
++	ATF_REQUIRE_MSG(fd != -1, "open %s: %s", ctl, strerror(errno));
++	for (ch = 0; ch != CHANNELS; ch++) {
++		memset(&fir, 0, sizeof(fir));
++		fir.number = 0;
++		fir.channel = ch;
++		fir.filter_size = FILTER_SIZE;
++		fir.filter_data = identity;
++		error = ioctl(fd, VIRTUAL_OSS_SET_TX_DEV_FIR_FILTER, &fir);
++		ATF_REQUIRE_MSG(error == 0, "set filter: %s", strerror(errno));
++	}
++	close(fd);
++
++	written = (RATE / 50) * 3 / 2;	/* 1.5 blocks */
++	played = play_and_record(written);
++	atf_tc_expect_fail("the filter is not run over silence, so its "
++	    "last samples are not played");
++	ATF_REQUIRE_MSG(played >= written - written / 50,
++	    "wrote %zu frames, %zu played", written, played);
++}
++
++ATF_TP_ADD_TCS(tp)
++{
++	ATF_TP_ADD_TC(tp, devices_created);
++	ATF_TP_ADD_TC(tp, sndstat_lists_device);
++	ATF_TP_ADD_TC(tp, engineinfo_devnode);
++	ATF_TP_ADD_TC(tp, audioinfo_dev_range);
++	ATF_TP_ADD_TC(tp, ospace_empty);
++	ATF_TP_ADD_TC(tp, whole_blocks_played);
++	ATF_TP_ADD_TC(tp, nonblock_write_full);
++	ATF_TP_ADD_TC(tp, stream_start_not_split);
++	ATF_TP_ADD_TC(tp, nonblock_write_bounded);
++	ATF_TP_ADD_TC(tp, partial_block_played);
++	ATF_TP_ADD_TC(tp, underrun_frees_buffer);
++	ATF_TP_ADD_TC(tp, filter_keeps_samples);
++
++	return (atf_no_error());
++}
+-- 
+2.56.1
+

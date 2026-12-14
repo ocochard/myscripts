@@ -1,0 +1,55 @@
+From c59e249ee0c89982e5858f31ab4dbd38b05c932b Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Tue, 15 Dec 2026 00:33:34 +0100
+Subject: [PATCH 4/5] virtual_oss(8): Reject device numbers SNDCTL_SYSINFO does
+ not report
+
+SNDCTL_AUDIOINFO, SNDCTL_AUDIOINFO_EX and SNDCTL_ENGINEINFO ignored
+the device number passed in ai.dev and always described the device
+they were called on.  SNDCTL_SYSINFO reports one device and one engine,
+so a program walking devices 0 to numaudios - 1 is fine, but asking
+for any other number returned the same device instead of an error.
+
+Return EINVAL for a number other than -1 and 0, as the kernel's
+dsp_oss_audioinfo() does for a device that does not exist.
+
+The audioinfo_dev_range test now passes.
+---
+ usr.sbin/virtual_oss/tests/virtual_oss_test.c | 1 -
+ usr.sbin/virtual_oss/virtual_oss/main.c       | 8 ++++++++
+ 2 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/usr.sbin/virtual_oss/tests/virtual_oss_test.c b/usr.sbin/virtual_oss/tests/virtual_oss_test.c
+index e1ae0b38e885..9d9cca8b8274 100644
+--- a/usr.sbin/virtual_oss/tests/virtual_oss_test.c
++++ b/usr.sbin/virtual_oss/tests/virtual_oss_test.c
+@@ -277,7 +277,6 @@ ATF_TC_BODY(audioinfo_dev_range, tc)
+ 	ai.dev = si.numaudios;
+ 	error = ioctl(dsp, SNDCTL_AUDIOINFO, &ai);
+ 	close(dsp);
+-	atf_tc_expect_fail("virtual_oss ignores ai.dev and describes itself");
+ 	ATF_REQUIRE_MSG(error == -1 && errno == EINVAL,
+ 	    "SNDCTL_AUDIOINFO for device %d of %d succeeded (%s)", si.numaudios,
+ 	    si.numaudios, ai.devnode);
+diff --git a/usr.sbin/virtual_oss/virtual_oss/main.c b/usr.sbin/virtual_oss/virtual_oss/main.c
+index cedfe576945e..e911adfab037 100644
+--- a/usr.sbin/virtual_oss/virtual_oss/main.c
++++ b/usr.sbin/virtual_oss/virtual_oss/main.c
+@@ -1202,6 +1202,14 @@ vclient_ioctl_oss(struct cuse_dev *pdev, int fflags __unused,
+ 	case SNDCTL_AUDIOINFO:
+ 	case SNDCTL_AUDIOINFO_EX:
+ 	case SNDCTL_ENGINEINFO:
++		/*
++		 * SNDCTL_SYSINFO reports a single device and engine: -1
++		 * (this device) and 0 are the only valid numbers.
++		 */
++		if (data.audioinfo.dev != -1 && data.audioinfo.dev != 0) {
++			error = CUSE_ERR_INVALID;
++			break;
++		}
+ 		memset(&data.audioinfo, 0, sizeof(data.audioinfo));
+ 		strlcpy(data.audioinfo.name, pvc->profile->oss_name,
+ 		    sizeof(data.audioinfo.name));
+-- 
+2.56.1
+

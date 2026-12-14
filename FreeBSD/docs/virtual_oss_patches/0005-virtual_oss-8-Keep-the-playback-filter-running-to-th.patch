@@ -1,0 +1,125 @@
+From 637c4163f9c34934a4b18a4507d17a90700a7fc9 Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Tue, 15 Dec 2026 00:38:02 +0100
+Subject: [PATCH 5/5] virtual_oss(8): Keep the playback filter running to the
+ end of a stream
+
+The playback filter (-G) is a convolution run in blocks of its own
+size: its output is the input delayed by the filter length.
+vclient_read_linear() ran it only on the samples read from the client,
+not on the silence padded after them, and not at all once the client
+had nothing queued.  The filter therefore stopped in time whenever the
+data stopped: the samples inside it came out only when the next stream
+started, or never, and silence padded inside a block was not filtered.
+
+Run the filter over the whole block, padding included, and after the
+data stops, keep running it on silence until it has played out what it
+holds.
+
+With a 256-sample identity filter at -s 20ms, a stream of 1920 frames
+played 1664 of them before and 1920 after; a stream of 1440 frames
+played 1184 before and 1440 after.  The filter_keeps_samples test now
+passes.  Without a filter nothing changes.
+---
+ usr.sbin/virtual_oss/tests/virtual_oss_test.c |  2 -
+ usr.sbin/virtual_oss/virtual_oss/int.h        |  1 +
+ .../virtual_oss/virtual_oss/virtual_oss.c     | 41 ++++++++++++++++---
+ 3 files changed, 36 insertions(+), 8 deletions(-)
+
+diff --git a/usr.sbin/virtual_oss/tests/virtual_oss_test.c b/usr.sbin/virtual_oss/tests/virtual_oss_test.c
+index 9d9cca8b8274..033e172f0426 100644
+--- a/usr.sbin/virtual_oss/tests/virtual_oss_test.c
++++ b/usr.sbin/virtual_oss/tests/virtual_oss_test.c
+@@ -453,8 +453,6 @@ ATF_TC_BODY(filter_keeps_samples, tc)
+ 
+ 	written = (RATE / 50) * 3 / 2;	/* 1.5 blocks */
+ 	played = play_and_record(written);
+-	atf_tc_expect_fail("the filter is not run over silence, so its "
+-	    "last samples are not played");
+ 	ATF_REQUIRE_MSG(played >= written - written / 50,
+ 	    "wrote %zu frames, %zu played", written, played);
+ }
+diff --git a/usr.sbin/virtual_oss/virtual_oss/int.h b/usr.sbin/virtual_oss/virtual_oss/int.h
+index 981be4cd5e04..79afa5405b1a 100644
+--- a/usr.sbin/virtual_oss/virtual_oss/int.h
++++ b/usr.sbin/virtual_oss/virtual_oss/int.h
+@@ -195,6 +195,7 @@ struct virtual_client {
+ 	uint32_t rec_delay;
+ 	uint32_t rx_noise_rem;
+ 	uint32_t tx_noise_rem;
++	uint32_t tx_filter_drain;	/* filter output left after the data */
+ 	int	rx_busy;
+ 	int	tx_busy;
+ 	int	channels;
+diff --git a/usr.sbin/virtual_oss/virtual_oss/virtual_oss.c b/usr.sbin/virtual_oss/virtual_oss/virtual_oss.c
+index 4e5a600d003a..ee6660a57af8 100644
+--- a/usr.sbin/virtual_oss/virtual_oss/virtual_oss.c
++++ b/usr.sbin/virtual_oss/virtual_oss/virtual_oss.c
+@@ -83,6 +83,8 @@ vclient_read_linear(struct virtual_client *pvc, struct virtual_ring *pvr,
+     int64_t *dst, size_t total) __requires_exclusive(atomic_mtx)
+ {
+ 	size_t total_read = 0;
++	size_t padded = 0;
++	size_t frames;
+ 	size_t queued;
+ 
+ 	/*
+@@ -116,8 +118,10 @@ vclient_read_linear(struct virtual_client *pvc, struct virtual_ring *pvr,
+ 		if (!pvc->profile->synchronized || pvc->sync_wakeup ||
+ 		    total == 0) {
+ 			/* fill rest of buffer with silence, if any */
+-			if (total_read != 0 && total != 0)
++			if (total_read != 0 && total != 0) {
+ 				memset(dst, 0, 8 * total);
++				padded = total;
++			}
+ 			break;
+ 		}
+ 		atomic_wait();
+@@ -126,13 +130,38 @@ vclient_read_linear(struct virtual_client *pvc, struct virtual_ring *pvr,
+ 	if (pvc->sync_wakeup)
+ 		atomic_wakeup();
+ 
+-	vclient_tx_equalizer(pvc, dst - total_read, total_read);
++	if (total_read != 0) {
++		/*
++		 * Run the playback filter over the silence too, so that it
++		 * keeps time with the stream.  After the last sample it
++		 * still holds one filter length of output.
++		 */
++		vclient_tx_equalizer(pvc, dst - total_read,
++		    total_read + padded);
++		frames = padded / pvc->channels;
++		if (frames < pvc->profile->tx_filter_size)
++			pvc->tx_filter_drain = pvc->profile->tx_filter_size -
++			    frames;
++		else
++			pvc->tx_filter_drain = 0;
++		return (total_read);
++	}
++
++	if (pvc->tx_filter_drain != 0) {
++		/* The data stopped: play out what the filter holds. */
++		memset(dst, 0, 8 * total);
++		vclient_tx_equalizer(pvc, dst, total);
++		frames = total / pvc->channels;
++		if (frames < pvc->tx_filter_drain)
++			pvc->tx_filter_drain -= frames;
++		else
++			pvc->tx_filter_drain = 0;
++		return (total);
++	}
+ 
+ 	/* An empty period ends the stream. */
+-	if (total_read == 0)
+-		pvc->tx_running = 0;
+-
+-	return (total_read);
++	pvc->tx_running = 0;
++	return (0);
+ }
+ 
+ static size_t
+-- 
+2.56.1
+

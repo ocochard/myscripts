@@ -1,0 +1,77 @@
+From 4934b116c2097c957aabf70e1263b76de5b3d1be Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Tue, 15 Dec 2026 00:33:00 +0100
+Subject: [PATCH 3/5] virtual_oss(8): Do not queue more than the reported
+ buffer
+
+SNDCTL_DSP_GETOSPACE and poll() report a client's buffer as
+buffer_frags * buffer_size bytes, two mixing blocks by default, and
+count both rings in the queued data.  write() only checked the space
+left in the client ring, tx_ring[1], and moved its content to the
+internal ring, tx_ring[0], before each copy.  The internal ring is
+twice the client buffer, so a writer could queue six blocks instead of
+two: 120 ms instead of 40 ms at -s 20ms.  The program then ran with
+three times the latency it was told, and SNDCTL_DSP_GETODELAY returned
+more than fragstotal * fragsize.
+
+Limit each copy to the free space computed the same way as
+SNDCTL_DSP_GETOSPACE and poll() do, and block or return EWOULDBLOCK
+when there is none.  The mixer wakes up waiting writers once per
+period, as before.
+
+The nonblock_write_bounded test now passes.  Blocking writers of 5 ms
+to 100 ms chunks, at 48 kHz and resampled from 44.1 kHz, played
+without a gap at -s 8ms and -s 20ms.
+---
+ usr.sbin/virtual_oss/tests/virtual_oss_test.c |  2 --
+ usr.sbin/virtual_oss/virtual_oss/main.c       | 14 ++++++++++++++
+ 2 files changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/usr.sbin/virtual_oss/tests/virtual_oss_test.c b/usr.sbin/virtual_oss/tests/virtual_oss_test.c
+index c5c993699ae8..e1ae0b38e885 100644
+--- a/usr.sbin/virtual_oss/tests/virtual_oss_test.c
++++ b/usr.sbin/virtual_oss/tests/virtual_oss_test.c
+@@ -355,8 +355,6 @@ ATF_TC_BODY(nonblock_write_bounded, tc)
+ 
+ 	/* Allow for one block played while filling. */
+ 	limit = (info.fragstotal + 1) * info.fragsize;
+-	atf_tc_expect_fail("write() queues into the internal ring as well, "
+-	    "up to three times the reported buffer");
+ 	ATF_REQUIRE_MSG(accepted <= (size_t)limit,
+ 	    "accepted %zu bytes, buffer is %d bytes", accepted,
+ 	    info.fragstotal * info.fragsize);
+diff --git a/usr.sbin/virtual_oss/virtual_oss/main.c b/usr.sbin/virtual_oss/virtual_oss/main.c
+index 7536fd72f98f..cedfe576945e 100644
+--- a/usr.sbin/virtual_oss/virtual_oss/main.c
++++ b/usr.sbin/virtual_oss/virtual_oss/main.c
+@@ -1029,6 +1029,8 @@ vclient_write_oss(struct cuse_dev *pdev, int fflags,
+ 	while (1) {
+ 		uint8_t *buf_ptr;
+ 		size_t buf_len;
++		uint32_t out_buf;
++		uint32_t out_dly;
+ 
+ 		vclient_import_write_locked(pvc);
+ 
+@@ -1037,6 +1039,18 @@ vclient_write_oss(struct cuse_dev *pdev, int fflags,
+ 
+ 		vring_get_write(&pvc->tx_ring[1], &buf_ptr, &buf_len);
+ 
++		/*
++		 * Do not queue more than the buffer reported by
++		 * SNDCTL_DSP_GETOSPACE, counting what was already moved
++		 * to the internal ring.
++		 */
++		out_buf = pvc->buffer_frags * pvc->buffer_size;
++		out_dly = vclient_output_delay(pvc);
++		if (out_dly >= out_buf)
++			buf_len = 0;
++		else if (buf_len > out_buf - out_dly)
++			buf_len = out_buf - out_dly;
++
+ 		if (buf_len == 0) {
+ 			/* out of data */
+ 			if (fflags & CUSE_FFLAG_NONBLOCK) {
+-- 
+2.56.1
+
