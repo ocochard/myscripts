@@ -199,8 +199,19 @@ it is not in that list, and wineoss falls back to the first kernel device
 (on the framework `/dev/dsp0`, an HDMI output): the game's sound bypassed
 virtual_oss and never reached the stream.
 
-Fixed by a Wine patch that adds the default device when it is missing from
-the list: commit `e09a9985bb9` "wineoss.drv: Add a default device that is
+Root cause: the list is incomplete, not Wine's logic. Wine opens
+`/dev/dsp`, asks its devnode with `SNDCTL_ENGINEINFO` (virtual_oss
+answers `/dev/dsp`) and looks it up in the list it built from
+`/dev/mixer`. The kernel builds that list in `dsp_oss_audioinfo()`
+(`sys/dev/sound/pcm/dsp.c`) from kernel sound cards only, although it
+already holds the userspace devices registered through sndstat, with
+devnode, rates, formats and channels (`sndstat.c`, `struct
+sndstat_userdev`; `cat /dev/sndstat` shows them under "Installed devices
+from userspace"). virtual_oss cannot fix this: programs query the
+kernel's `/dev/mixer`, not virtual_oss.
+
+Worked around by a Wine patch that adds the default device when it is
+missing from the list: commit `e09a9985bb9` "wineoss.drv: Add a default device that is
 not a kernel device." in `~/wine` (branch
 `wineoss-userspace-default-device`), and the same change in the
 wine-proton port (`files/patch-dlls_wineoss.drv_oss.c`, PORTREVISION 6).
@@ -216,6 +227,44 @@ each wine-proton update. Symptom in a `WINEDEBUG=+oss,+mmdevapi` trace:
 `Unable to find device L"{0.0.0.00000000}.{...}"` followed by
 `oss_create_stream devnode: /dev/dsp0`; `fstat | grep dsp` shows the game
 writing to `dsp0` instead of `dsp`.
+
+## Problem 4: write() queues three times the advertised buffer
+
+`SNDCTL_DSP_GETOSPACE` reports the buffer as two blocks, and as full
+once they are queued, but `write()` keeps accepting data. A client's
+data goes through two rings (`vclient_setup_buffers()` in
+`usr.sbin/virtual_oss/virtual_oss/main.c`):
+
+- `tx_ring[1]`, the client's format, the advertised size (2 blocks);
+- `tx_ring[0]`, the mixer's 64-bit format, twice that size ("allow for
+  jitter"), so 4 blocks.
+
+`vclient_write_oss()` blocks only when `tx_ring[1]` is full, and it
+first moves `tx_ring[1]` into `tx_ring[0]` each time, so a writer can
+queue 2 + 4 = 6 blocks. The kernel device accepts exactly what it
+advertises.
+
+Measured on ser6 on 2026-12-14 with
+[virtual_oss_partial_read/overfill.py](virtual_oss_partial_read/overfill.py)
+(non-blocking writes of silence until `EAGAIN`, private instance, null
+backend), stock and partial-read builds alike:
+
+| device | advertised | accepted | GETODELAY after |
+|---|---|---|---|
+| virtual_oss `-s 8ms`, 48 kHz | 3072 B (16 ms) | 9216 B (48 ms) | 46.7 ms |
+| virtual_oss `-s 20ms`, 48 kHz | 7680 B (40 ms) | 23040 B (120 ms) | 118.8 ms |
+| virtual_oss `-s 20ms`, 44.1 kHz | 7056 B (40 ms) | 21264 B (120.5 ms) | 117.5 ms |
+| kernel `/dev/dsp3`, 48 kHz | 8192 B (42.7 ms) | 8192 B (42.7 ms) | 42.7 ms |
+
+Effects: a program that fills the device with blocking writes runs
+three times the latency it was told (120 ms instead of 40 ms at
+`-s 20ms`), and `SNDCTL_DSP_GETODELAY` returns more than
+`fragstotal * fragsize`, which OSS programs do not expect. Programs that
+size their writes from `GETOSPACE`, as Wine does, are not affected.
+
+Fix direction, not written: make `write()` block on the same condition
+as `GETOSPACE` and `poll()` (queued output, both rings, at least the
+advertised buffer) instead of on `tx_ring[1]` alone.
 
 ## Recommended settings
 
@@ -249,12 +298,16 @@ virtual_oss can run with `-f /dev/null` and a loopback master device
 
 | Fix | Where | Status |
 |---|---|---|
-| Partial block instead of silence (`ring.c`) | FreeBSD src, `usr.sbin/virtual_oss` | patch written ([virtual_oss_partial_read.patch](virtual_oss_partial_read.patch)), not submitted |
+| Partial block instead of silence (`ring.c`) | FreeBSD src, `usr.sbin/virtual_oss` | patch ready ([virtual_oss_partial_read.patch](virtual_oss_partial_read.patch)), retested on ser6 2026-12-11, not submitted |
 | Default arguments: no permanent recording, larger `-s` | FreeBSD src, `libexec/rc/rc.d/virtual_oss` | not written |
 | Larger default client buffer (more than two blocks) | FreeBSD src, `usr.sbin/virtual_oss/virtual_oss/main.c` | not written |
-| wineoss default device that is not a kernel device | Wine, `dlls/wineoss.drv/oss.c` | commit `e09a9985bb9` in `~/wine`, not submitted |
-| Same, wine-proton port | FreeBSD ports, `emulators/wine-proton` | local port patch only, not submitted |
-| wineoss reports a constant 10 ms period (`def_period`) | Wine, `dlls/wineoss.drv/oss.c` | not written |
+| `SNDCTL_SYSINFO`/`SNDCTL_AUDIOINFO` list the userspace devices sndstat already knows (Problem 3 root cause) | FreeBSD src, `sys/dev/sound/pcm/dsp.c` | not written; device numbering to agree with the sound maintainer first |
+| virtual_oss `SNDCTL_AUDIOINFO` ignores `ai->dev` and always describes itself | FreeBSD src, `virtual_oss/main.c` | seen in the code, not written |
+| Optional safety net: wineoss lists the default device when it is not a kernel device | Wine, `dlls/wineoss.drv/oss.c` | commit `e09a9985bb9` in `~/wine`, not submitted; not needed once the kernel lists userspace devices |
+| Same, wine-proton port | FreeBSD ports, `emulators/wine-proton` | local port patch only, keep until the kernel fix ships |
+| Low priority: wineoss reports a constant 10 ms period (`def_period`) | Wine, `dlls/wineoss.drv/oss.c` | not written; causes none of the bugs seen |
+| `write()` accepts 3 times the advertised buffer (Problem 4) | FreeBSD src, `virtual_oss/main.c` | measured, fix not written |
+| Equalizer skips the silence padded after an underrun | FreeBSD src, `virtual_oss/virtual_oss.c`, `vclient_read_linear()` | suspected from the code, not tested; matters only with a playback filter (`-G`, loaded by virtual_equalizer(8)) |
 
 ## Not done
 
