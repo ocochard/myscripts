@@ -18,7 +18,7 @@ Linux comparison: Ubuntu with Linux 7.0.0-43 on the same laptop, same day (`lspc
 | Headphone jack | 1022:15e3 + Realtek ALC245 codec | `hdac1`, `pcm5` (headphones) |
 | Built-in microphones | 2 digital microphones on the Audio Coprocessor (1022:15e2) | `snd_acp`, in main since 2026-12-10 ([#124](https://ron-dev.freebsd.org/FreeBSD/src/pulls/124)), `pcm6` record (see below) |
 | Internal speakers | `pcm4` (ALC245) + 4 Cirrus Logic CS35L54 amplifiers (CSC3554) | `snd_cs35l54`, in main since 2026-12-08 ([#127](https://ron-dev.freebsd.org/FreeBSD/src/pulls/127)), + firmware port (see below) |
-| Wi-Fi | MediaTek MT7925 (14c3:7925) | not in FreeBSD yet: `if_mt7925` from branch [`olivier-mt7925`](https://github.com/ocochard/freebsd-src/compare/main...olivier-mt7925) + `wifi-firmware-mt76-kmod-mt7925`; TX 474-509, RX 289-314 Mbit/s, survives suspend-to-idle (see below) |
+| Wi-Fi | MediaTek MT7925 (14c3:7925) | not in FreeBSD yet: `if_mt7925` from branch [`olivier-mt7925`](https://github.com/ocochard/freebsd-src/compare/main...olivier-mt7925) ([#125](https://ron-dev.freebsd.org/FreeBSD/src/pulls/125), [#138](https://ron-dev.freebsd.org/FreeBSD/src/pulls/138)) + `wifi-firmware-mt76-kmod-mt7925`; TX 474-509, RX 289-314 Mbit/s, survives suspend-to-idle (see below) |
 | Built-in camera | OmniVision OV05C behind the ISP 4.1 | not in FreeBSD yet: `amdisp` from drm-kmod branch [`amdisp`](https://github.com/ocochard/drm-kmod/compare/master...amdisp) ([drm-kmod #538](https://github.com/freebsd/drm-kmod/pull/538)) + the August 2025 ISP firmware; `/dev/video0`, 30 fps (see below) |
 | NVMe | Samsung PM9A1 2 TB (144d:a80a) | `nvme`/`nda` |
 | USB 3 | four xHCI (1022:1587, 1588, 1589, 158b) | `xhci` |
