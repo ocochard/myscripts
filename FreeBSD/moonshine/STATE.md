@@ -3,11 +3,11 @@
 Snapshot for session handoff. Companion to `README.md` (the feasibility
 study + plan) and `../mesa-dri-video-codecs/` (the prerequisite Mesa fix).
 
-Date: 2026-09-14 (updated after the v0.16.0 upstream sync; see §21).
+Date: 2026-12-14 (updated after the v0.22.0 upstream sync; see §22).
 
 > **Branch layout changed.** The live FreeBSD line is now one branch per
 > upstream release, tagged `vX.Y.Z-freebsd`, with the port pointing at the
-> tag. Current: **`freebsd-v0.16.0`**. The old `freebsd` branch is stale
+> tag. Current: **`freebsd-v0.22.0`** (tag `v0.22.0-freebsd`, see §22). The old `freebsd` branch is stale
 > (still based on v0.12.0) and is NOT what the port builds. Paths in the
 > "File map" section below that say `~/moonshine` on branch `freebsd`
 > should be read as `freebsd-v0.16.0`.
@@ -1069,6 +1069,67 @@ New cosmetic noise in v0.16.0, none blocking:
 **Session-only host tweak:** `net.inet6.ip6.v6only=0` was set with
 `sudo sysctl` for `address = "::"` dual-stack binding. **Not persisted**
 — add to `/etc/sysctl.conf` if it should survive a reboot.
+
+### 22. 2026-12-14: upstream v0.22.0 sync (from 0.16.1) — DONE, port uncommitted
+
+Not a rebase: upstream flattened `moonshine-core` into the root crate
+(v0.17), replaced the in-tree compositor with the `ferriscope` crate
+(Vulkan renderer, `ferriscope-smithay` fork; v0.17) and launches every
+app in a bubblewrap sandbox with no unsandboxed path (v0.20). Branch
+`freebsd-v0.22.0` off `v0.22.0`, 16 commits, tag `v0.22.0-freebsd`.
+
+Carried (re-applied at the moved sites): audio clock, inputtino gate +
+stub, OSS capture, encoder-behind log rate limit, FEC warm-up off-thread
+(rebuilt on upstream's new `fec_parameters`), FreeBSD uinput gamepad,
+pairing banner, rumble doc, accept() ECONNABORTED, kcmp, RTSP/stream
+dual-stack, vendored tokio-enet (PR hgaiser/tokio-enet#4 still open).
+
+New:
+- `src/sandbox/launcher_direct.rs`: same `LaunchSpec`/`SandboxedApplication`
+  API as bwrap's launcher; own process group, SIGTERM then SIGKILL after
+  8 s; profile only sets `HOME`. Sandbox submodules Linux-only;
+  `standard_io` moved to `sandbox/output.rs` so both launchers share it.
+  `TestGamepad` stub so `moonshine-tools` builds.
+- Audio: upstream files kept; pulse server compiled but not started on
+  FreeBSD (`allow(dead_code)`), microphone forced off. Env: SDL_AUDIODRIVER
+  / SDL_AUDIO_DRIVER=dsp, SDL_AUDIODEV / AUDIODEV=/dev/dsp.loop.
+- Send buffer: upstream now sizes it from bitrate; ours = max(that, 1 MiB).
+- kcmp: upstream added an fstat inode fallback; unsafe on linuxkpi
+  dma-bufs, so off Linux `CompareMethod::Reimport` (match nothing).
+- vendor/ferriscope + vendor/ferriscope-smithay: `pidfd_open` is Linux-only
+  in rustix (mainline Smithay has the same unguarded call); both already
+  had a no-pidfd fallback.
+- Port: shaderc-sys (build-dep of ferriscope-smithay) refuses system
+  libshaderc off Linux/macOS and builds bundled glslang/SPIRV-Tools; a
+  `files/patch-cargo-crates_shaderc-sys-0.10.1_build_build.rs` adds
+  freebsd to the match, BUILD_DEPENDS graphics/shaderc + USES=pkgconfig.
+
+Dropped as obsolete: D-Bus wait (upstream removed `wait_for_dbus`),
+steam_mode default (upstream `steam_integration` defaults off), the
+GSO AsFd shim, and the 4 old compositor fixes (frame callbacks before
+early returns, no-op fullscreen, X11 focus teardown race, pointer motion
+on X11 association) plus Steam focus-follow: that code is gone, ferriscope
+has its own. Re-check with a real Moonlight client.
+
+Verified:
+- `cargo test --lib`: 230 pass, 1 fail = `disk_usage_counts_files`
+  (ZFS compression makes st_blocks < size; test artifact).
+- ser6 healthcheck passes; `moonshine-bench` (tools crate, headless
+  compositor + vkcube, needs `service virtual_oss onestart`): HEVC 720
+  frames 60.1 fps, encode avg 3.1 ms; H.264 420 frames 60.1 fps; clean
+  teardown, no leftover vkcube/Xwayland.
+- poudriere testport builder/official: 42 built, 0 failed, stage-qa and
+  check-plist clean; bulk pkg; `moonshine_test.sh` PASS on framework.
+- 0.22 refuses to start without Vulkan Video + DMA-BUF import, even with
+  `--no-health-check`: the regression test must run on a GPU host
+  (`PKGDIR=` override added).
+
+Real Moonlight sessions on framework (rc.d service, 2026-12-14): CWR-CE
+3 min, two Wine games via wine-game.sh; user reports it works well.
+Apps exit cleanly and end the session. One `Xwayland terminated: exit
+status: 1` at teardown after an app exit, harmless so far. Gamepad not
+exercised: framework's /dev/uinput and /dev/input/* are still root-only
+(devfs rules for the video group not installed there yet).
 
 ## File map — where things are
 

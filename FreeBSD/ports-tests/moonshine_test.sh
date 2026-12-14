@@ -21,7 +21,10 @@ set -eu
 PORT_NAME=moonshine
 JAIL=builder
 TREE=official
-PKGDIR=/usr/local/poudriere/data/packages/${JAIL}-${TREE}/.latest/All
+# Since 0.22 moonshine refuses to start without a Vulkan Video GPU with
+# DMA-BUF import, so run this on a GPU host (ser6) with PKGDIR pointing at
+# a copy of the package.
+PKGDIR=${PKGDIR:-/usr/local/poudriere/data/packages/${JAIL}-${TREE}/.latest/All}
 
 WORKDIR=$(mktemp -d /tmp/${PORT_NAME}-test.XXXXXX)
 CONF=${WORKDIR}/moonshine.toml
@@ -86,6 +89,8 @@ encrypt = false
 port = 49000
 [stream.control]
 port = 48999
+[ui]
+enabled = false
 EOF
 
 # 4. Start moonshine directly (not via rc.d).

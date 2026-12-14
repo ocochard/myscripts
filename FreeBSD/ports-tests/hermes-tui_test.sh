@@ -60,16 +60,16 @@ stop_home_gateway() {
 pass() { printf 'PASS  %s\n' "$1"; }
 fail() { printf 'FAIL  %s\n' "$1"; exit 1; }
 
-# Drive the real TUI in a pty for 20s and print its ANSI-stripped output.
+# Drive the real TUI in a pty for 45s (1.0.3 cold start with a fresh HOME takes ~24s) and print its ANSI-stripped output.
 # stdin is held open (EOF quits the TUI), --safe-mode skips the first-run
 # telemetry prompt, `script -t 0` flushes before timeout kills it.
 run_tui() {
 	TUI_HOME=$(mktemp -d /tmp/hermes-tui.XXXXXX)
 	set +e
-	(sleep 30) | env \
+	(sleep 55) | env \
 		HOME="${TUI_HOME}" TERM=xterm-256color \
 		CUSTOM_BASE_URL="http://127.0.0.1:9/v1" CUSTOM_API_KEY="sk-unused" \
-		timeout --foreground 20 script -q -t 0 "${TUI_HOME}/out.txt" sh -c \
+		timeout --foreground 45 script -q -t 0 "${TUI_HOME}/out.txt" sh -c \
 			'stty cols 120 rows 40; exec hermes --provider custom -m dummy --safe-mode --tui' \
 		>/dev/null 2>&1
 	stop_home_gateway "${TUI_HOME}"
@@ -108,7 +108,7 @@ case "${OUT}" in
 		pass "hermes --tui renders the Ink interface" ;;
 	*)
 		printf '%s\n' "${OUT}" | sed -n '1,30p'
-		fail "hermes --tui never rendered its status line in 20s" ;;
+		fail "hermes --tui never rendered its status line in 45s" ;;
 esac
 
 # --- 3. Bundle belongs to hermes-tui --------------------------------------
