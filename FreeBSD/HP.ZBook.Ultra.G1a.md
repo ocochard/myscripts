@@ -176,6 +176,10 @@ airtime and TX status fixes, init-failure fixes, suspend and resume) and the fir
 `compat.linuxkpi.skb.mem_limit=1` and `compat.linuxkpi.80211.hw_crypto=1`), WPA2 works on 2.4 and 5 GHz (11ac),
 at 474 to 509 Mbit/s TX and 289 to 314 Mbit/s RX (Linux: 577/426), and Wi-Fi passes traffic again 10 s after suspend-to-idle
 (three suspends in a row tested); see [docs/mt7925_wifi.md](docs/mt7925_wifi.md).
+Sent for review in two parts: the LinuxKPI commits as [#125](https://ron-dev.freebsd.org/FreeBSD/src/pulls/125),
+the mt76 commits on top of it as [#138](https://ron-dev.freebsd.org/FreeBSD/src/pulls/138).
+Two more LinuxKPI fixes found with this driver (`skb_copy()` of a fragmented skb, one workqueue thread leaked per unload)
+are in [#139](https://ron-dev.freebsd.org/FreeBSD/src/pulls/139), independent of #125.
 
 ### IOMMU (0:0:2)
 
@@ -502,7 +506,8 @@ prints their current state.
 
 | Area | Branch | Commits | Status | Review | Document |
 |---|---|---|---|---|---|
-| Wi-Fi (MT7925) | [`olivier-mt7925`](https://github.com/ocochard/freebsd-src/compare/main...olivier-mt7925) | 12 | works, TX 82-88% / RX 68-74% of Linux, survives suspend-to-idle; firmware port PR 300731 | [#125](https://ron-dev.freebsd.org/FreeBSD/src/pulls/125) (LinuxKPI part); mt76 part after it | [docs/mt7925_wifi.md](docs/mt7925_wifi.md) |
+| Wi-Fi (MT7925) | [`olivier-mt7925`](https://github.com/ocochard/freebsd-src/compare/main...olivier-mt7925) | 12 | works, TX 82-88% / RX 68-74% of Linux, survives suspend-to-idle; firmware port PR 300731 | [#125](https://ron-dev.freebsd.org/FreeBSD/src/pulls/125) (LinuxKPI part, 7 commits); [#138](https://ron-dev.freebsd.org/FreeBSD/src/pulls/138) (mt76 part, 5 commits, lands after #125) | [docs/mt7925_wifi.md](docs/mt7925_wifi.md) |
+| LinuxKPI `skb_copy()` of a fragmented skb, 802.11 workqueue leak (found with mt7925) | patches [skb](docs/linuxkpi_skb_copy_linear.patch), [workqueue](docs/linuxkpi_80211_workq_leak.patch) (no fork branch) | 3 | fix, tested on this laptop with the MT7925 series: test module passes, no `mt79250` thread left after unload | [#139](https://ron-dev.freebsd.org/FreeBSD/src/pulls/139), independent of #125 | [docs/linuxkpi_skb_copy_linear.md](docs/linuxkpi_skb_copy_linear.md), [docs/linuxkpi_80211_workq_leak.md](docs/linuxkpi_80211_workq_leak.md) |
 | Internal speakers (CS35L54) | [`olivier-cs35l54`](https://github.com/ocochard/freebsd-src/compare/main...olivier-cs35l54) | 10 | works, tested on the laptop; the changes for christos's 2026-12-08 nits are build-tested only | landed: 7389264ead7d, 86d9a66cfeaf ([#127](https://ron-dev.freebsd.org/FreeBSD/src/pulls/127)); prerequisites landed: firmware port f91f289727d1 ([ports #20](https://ron-dev.freebsd.org/FreeBSD/ports/pulls/20)), fwget 26b6624a6bc8 ([#126](https://ron-dev.freebsd.org/FreeBSD/src/pulls/126)) | [docs/cs35l54_speaker_amp.md](docs/cs35l54_speaker_amp.md) |
 | SMU power metrics (amdsmu) | [`olivier-amdsmu-strixhalo`](https://github.com/ocochard/freebsd-src/compare/main...olivier-amdsmu-strixhalo) | 4 | attaches, S0i3 blocker report | [#129](https://ron-dev.freebsd.org/FreeBSD/src/pulls/129), after #115 | [docs/amdsmu_strix_halo.md](docs/amdsmu_strix_halo.md) |
 | Suspend-to-idle wake and C-states | [`olivier-s2idle-wake`](https://github.com/ocochard/freebsd-src/compare/main...olivier-s2idle-wake) | 3 | key wake and clean resume; no S0i3 yet | [#115](https://ron-dev.freebsd.org/FreeBSD/src/pulls/115) (acpi_cpu); GPIO wake on hold | [docs/amdsmu_strix_halo.md](docs/amdsmu_strix_halo.md) |
@@ -599,8 +604,9 @@ of the ports fork branch `olivier-npu`:
 Done, waiting to be sent or reviewed:
 
 - Wi-Fi (MT7925): 12-commit series on branch [`olivier-mt7925`](https://github.com/ocochard/freebsd-src/compare/main...olivier-mt7925),
-  TX 82 to 88% of Linux, RX 68 to 74%, survives suspend-to-idle; next step is sending it to the LinuxKPI maintainer
-  ([docs/mt7925_wifi.md](docs/mt7925_wifi.md)). Upstream: follow PR 273623 (mt76 meta-bug).
+  TX 82 to 88% of Linux, RX 68 to 74%, survives suspend-to-idle; in review as [#125](https://ron-dev.freebsd.org/FreeBSD/src/pulls/125)
+  (LinuxKPI) and [#138](https://ron-dev.freebsd.org/FreeBSD/src/pulls/138) (mt76), plus the LinuxKPI fixes of
+  [#139](https://ron-dev.freebsd.org/FreeBSD/src/pulls/139) ([docs/mt7925_wifi.md](docs/mt7925_wifi.md)). Upstream: follow PR 273623 (mt76 meta-bug).
 - Camera (ISP 4.1): drm-kmod [drm-kmod #538](https://github.com/freebsd/drm-kmod/pull/538) (branch `amdisp`), 30 fps; needs the newer ISP firmware, sent as drm-kmod-firmware [#45](https://github.com/freebsd/drm-kmod-firmware/pull/45)
   ([docs/drm_kmod_firmware_isp_report.md](docs/drm_kmod_firmware_isp_report.md)).
 - NPU: works on a Framework Desktop (LLM inference with FastFlowLM, XRT); not yet tested on this laptop.
