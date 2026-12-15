@@ -3,7 +3,8 @@
 Design proposal for Problem 1 of [virtual_oss.md](virtual_oss.md): with
 the default `-f /dev/dspN`, virtual_oss reads the microphone all the time,
 which costs about 750 hdac interrupts a second on ser6 (937 instead of
-187) whether or not anything records. Status: draft, not implemented.
+187) whether or not anything records. Status: prototype on branch `virtual_oss-ondemand` of `~/freebsd-src-voss`,
+not committed; see [Prototype](#prototype).
 
 Source references are to `usr.sbin/virtual_oss/virtual_oss/` and
 `lib/virtual_oss/` in FreeBSD main (6dc19a71f70c), with the patch series
@@ -191,10 +192,77 @@ recording device is open is visible from the test as the number of
   `whole_blocks_played`) records a tone while a second client starts and
   stops reading; no gap in the loopback.
 
+## Prototype
+
+Branch `virtual_oss-ondemand` on top of the series, uncommitted.  It is
+simpler than the proposal: no STARTING state.  When something records,
+the loop opens the device and its next blocking `read()` starts the
+capture (the kernel starts a channel on its first read or poll).  The
+measurement below shows that the output does not run dry during that
+first read, so STARTING is not needed, at least at `-s 8ms`.
+
+- `virtual_oss.c`: `virtual_oss_rx_wanted()` (the table in [Who needs
+  the input](#who-needs-the-input)), the open and close in the loop, and
+  silence paced by `virtual_oss_wait()` while closed.  The format switch
+  of the loop moves to `virtual_oss_fmt_mask()` so the device can be
+  opened again inside the loop.  A failed open is retried every 2 s
+  without stopping playback.
+- `main.c`, `int.h`, `virtual_oss.8`: option `-A <ms>`, the time
+  without a recording client before the device is closed.  Without `-A`
+  nothing changes.
+- Tests: 5 kyua cases on `snd_dummy` (`record_closed_when_idle`,
+  `record_opens_on_read`, `record_closes_when_idle`,
+  `play_only_no_record`, `record_switch_no_gap`); 17/17 pass, 4 runs.
+  A `-f /dev/dsp5` (dummy) instance holds 2 descriptors on the card, the
+  same with `-A 200` holds 1 while idle.
+
+On ser6, a second instance `-s 8ms -A 2000 -f /dev/dsp3`, 3 cycles of a
+reader (`dd` from its device for 5 s), script
+[virtual_oss_partial_read/ondemand.sh](virtual_oss_partial_read/ondemand.sh):
+
+| moment | descriptors on `/dev/dsp3` | jitter down / up |
+|---|---|---|
+| idle | 1 (playback) | 0 / 1 |
+| reading | 2 | |
+| 1 s after the reader left | 2 (idle time not over) | |
+| 3 s after the reader left | 1 | 0 / 1 (after each of the 3 cycles) |
+
+6 opens and closes and no output underrun, against one underrun per
+switch with `virtual_oss_cmd -R` (0 / 7 above).
+
+### System instance on `-A 2000`
+
+ser6 (Ryzen 7 7735HS), 2026-12-15, machine idle, 60 s per row: the
+service stopped and the prototype started with the rc.d default
+arguments plus `-A 2000`, then the stock service started again.
+Recording is `dd` from `/dev/dsp`. RAPL package energy from MSR
+0xc001029b. Script:
+[virtual_oss_partial_read/power.sh](virtual_oss_partial_read/power.sh).
+
+| virtual_oss | hdac1 interrupts/s | RAPL |
+|---|---|---|
+| stock `-f` (service) | 936 | 6.34 W |
+| `-A 2000`, idle | 187 | 5.58 W |
+| `-A 2000`, a program recording | 937 | 5.92 W |
+| `-A 2000`, idle again | 187 | 5.65 W |
+| stock `-f` (service again) | 936 | 6.09 W |
+
+- Interrupts: idle falls to the play-only rate (187/s, as `-R /dev/null`
+  in [virtual_oss.md](virtual_oss.md)), and recording gives back the
+  stock rate. Output jitter stayed `0 / 1` through both switches.
+- Power: about 0.6 W less at idle (6.2 W mean of the two stock runs,
+  5.6 W with `-A`), the cost of the always-on capture. The two stock
+  runs differ by 0.25 W, so that is the precision of one 60 s run. Wall
+  power not measured.
+
+Not measured yet: the latency of the first recorded block (Wine capture
+start), and `-O`.
+
 ## Plan
 
-1. Measure the drift (above) and, with a prototype, the switch glitch
-   and the first-read latency on ser6.
-2. Write the patch on top of the series as 0006, tests first.
-3. Send the series upstream, then propose the rc.d default change
+1. Done: drift, prototype, switch glitch.
+2. Done: system instance on `-A 2000`, interrupts and power.
+3. Check the Wine capture start.
+4. Commit the prototype as patch 0006 of the series.
+5. Send the series upstream, then propose the rc.d default change
    separately: it changes behaviour for every user.

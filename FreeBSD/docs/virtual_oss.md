@@ -62,8 +62,11 @@ The cost in power on the framework, idle, 60 s, from
 | virtual_oss running (default) | 12.8 W | 24.7 W |
 | virtual_oss stopped | 3.97 W | 12.3 W |
 
-That test stopped virtual_oss completely; the share of the recording
-alone was not measured in watts.
+That test stopped virtual_oss completely. The share of the recording
+alone, measured on ser6 with the prototype of
+[virtual_oss_record_on_demand.md](virtual_oss_record_on_demand.md):
+about 0.6 W RAPL at idle (6.2 W with `-f`, 5.6 W with the recording
+device closed).
 
 Fix: give a playback device only, with `-R /dev/null -P /dev/dspN`
 instead of `-f /dev/dspN`. Programs then cannot record from `/dev/dsp`.
