@@ -5,9 +5,11 @@ Hardware: AMD Ryzen AI MAX+ 395 (Strix Halo) + Radeon 8060S iGPU (gfx1151),
 the open-source Vulkan driver for AMD Radeon). Same silicon in both hosts:
 `frwk-bsd` (FreeBSD 16-CURRENT) and `frwk-linux` (Ubuntu 26.04).
 
-**All speed measurements: llama.cpp b13007 (`8f50b1db9`, 2026-12-05), same
-build on both hosts, 2026-12-05.** Served through `LLM/llmsrv.sh` and
-measured with `LLM/bench-all.sh`; the cold-prefill analysis is older
+**Qwen4 speed measurements: llama.cpp b13331 (`9a576d6`), same build on
+both hosts, 2026-12-15** ([b13331 vs b13007](#llamacpp-b13331-vs-b13007-qwen4)).
+The Qwen4 vs Flash-Next comparison and all Flash-Next numbers are from
+b13007 (`8f50b1db9`, 2026-12-05). Served through `LLM/llmsrv.sh` and
+measured with `LLM/bench-all.sh`. The cold-prefill analysis is older
 (v1.0.0) and says so. Results for models no longer on the hosts are in git
 history.
 
@@ -18,10 +20,13 @@ history.
 ## TL;DR
 
 - **Recommended: `MODEL=qwen4`**, Qwen4-35B-A3B (35B/3B-active MoE), 51 GB at
-  Q8_0 with its MTP head: 2-2.2× Flash-Next's prefill, 51.6 / 50.1 Total TPS
-  (FreeBSD / Ubuntu) at N=2, and 11/15 on `fbsd-quality`, level with
-  Flash-Next. It needs llama.cpp b13007 or newer: v1.0.0 cannot load it. See
-  [Qwen4-35B-A3B vs Qwen3.8-Flash-Next](#qwen4-35b-a3b-vs-qwen38-flash-next).
+  Q8_0 with its MTP head: 2-2.2× Flash-Next's prefill, 55.7 / 55.8 Total TPS
+  (FreeBSD / Ubuntu) at N=2 on b13331, and 11/15 on `fbsd-quality`, level
+  with Flash-Next. It needs llama.cpp b13007 or newer: v1.0.0 cannot load it.
+  See [Qwen4-35B-A3B vs Qwen3.8-Flash-Next](#qwen4-35b-a3b-vs-qwen38-flash-next).
+- **b13331 lifts Qwen4 prefill at depth by 19 %** on both hosts (pp4096 at
+  d=32768); no change at d=0. See
+  [b13331 vs b13007](#llamacpp-b13331-vs-b13007-qwen4).
 - **`MODEL=flashnext`**, Qwen3.8-Flash-Next (125B/6B-active MoE) at Unsloth
   Dynamic 3.1 UD-IQ3_XXS (83.6 GB): 45.0 / 46.1 Total TPS at N=2, draft
   acceptance 0.78-0.80, half Qwen4's prefill. Not cached on the hosts.
@@ -41,19 +46,20 @@ history.
 
 ## Which recipe to use
 
-Total TPS on the ~4 k coding prompt, llama.cpp b13007, `llmsrv.sh` defaults
+Total TPS on the ~4 k coding prompt, `llmsrv.sh` defaults
 (`--ctx-size 131072 --parallel 1`), formatted `frwk-bsd / frwk-linux`.
+`llmsrv.sh` runs `~/llama.cpp-b13331` for both recipes.
 
 | Recipe (`MODEL=`)  | Model                                   | Total TPS, MTP N=2 | Draft acceptance | Notes |
 |--------------------|-----------------------------------------|-------------------:|-----------------:|-------|
-| **`qwen4`** ★      | Qwen4-35B-A3B Q8_0 + MTP head           | **51.6 / 50.1**    | 0.63 / 0.62      | 49.0 GB + 2.0 GB head. `fbsd-quality` 11/15. Runs `~/llama.cpp-b13007`. |
-| `flashnext`        | Qwen3.8-Flash-Next UD 3.1 UD-IQ3_XXS + MTP head | 45.0 / 46.1 | 0.78 / 0.80  | 83.6 GB + 4.1 GB head. `fbsd-quality` 11 of 14 valid (v1.0.0). Not cached. Runs `~/llama.cpp-b13007`. |
+| **`qwen4`** ★      | Qwen4-35B-A3B Q8_0 + MTP head           | **55.7 / 55.8**    | 0.67 / 0.67      | b13331. 49.0 GB + 2.0 GB head. `fbsd-quality` 11/15 (b13007). |
+| `flashnext`        | Qwen3.8-Flash-Next UD 3.1 UD-IQ3_XXS + MTP head | 45.0 / 46.1 | 0.78 / 0.80  | b13007; not run on b13331. 83.6 GB + 4.1 GB head. `fbsd-quality` 11 of 14 valid (v1.0.0). Not cached. |
 
 ★ = recommended and the `llmsrv.sh` default.
 
 ## Recommended runtime config
 
-What `MODEL=qwen4` (the default) runs from `~/llama.cpp-b13007`, with the
+What `MODEL=qwen4` (the default) runs from `~/llama.cpp-b13331`, with the
 files from `ggml-org/Qwen4-35B-A3B-GGUF`:
 
 ```sh
@@ -94,7 +100,7 @@ Same silicon (Ryzen AI MAX+ 395 + 128 GB LPDDR5x-8000 UMA).
 | Mesa            | 26.2.x ([FreeBSD bug 294948](https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=294948), `mesa-dri` ships the RADV ICD, Installable Client Driver) | 26.0.8 |
 | Compiler        | Clang (base system)                                     | GCC 15.2.0                              |
 | CPU governor    | `powerd` adaptive                                       | `powersave` (amd-pstate-epp, EPP `balance_performance`) |
-| llama.cpp       | b13007 (`8f50b1db9`) in `~/llama.cpp-b13007`; v1.0.0 stays in `~/llama.cpp` | same |
+| llama.cpp       | b13331 (`9a576d6`) in `~/llama.cpp-b13331`; b13007 in `~/llama.cpp-b13007`, v1.0.0 in `~/llama.cpp` | same |
 
 ### Installing on FreeBSD
 
@@ -106,12 +112,19 @@ Same silicon (Ryzen AI MAX+ 395 + 128 GB LPDDR5x-8000 UMA).
    Verify: `pkg info mesa-libs mesa-dri` and `vulkaninfo --summary` reports
    `driverName = radv`.
 3. After every reboot: `sudo kldload amdgpu`. Verify with
-   `~/llama.cpp-b13007/build/bin/llama-bench --list-devices`.
-4. Build llama.cpp with `-DGGML_VULKAN=ON`. Runtime ICD `libvulkan_radeon.so`
+   `~/llama.cpp-b13331/build/bin/llama-bench --list-devices`.
+4. Build llama.cpp with `-DGGML_VULKAN=ON -DLLAMA_BUILD_TESTS=OFF`. On
+   b13331 `test-unicode` fails to link on FreeBSD (`undefined symbol:
+   pthread_create`). Runtime ICD `libvulkan_radeon.so`
    ships in `mesa-dri` (the `mesa-libgallium` package is OpenGL-only and not
    used by llama.cpp's Vulkan backend).
 
-On frwk-linux, which builds against the LunarG Vulkan SDK, b13007 also needs
+Since b13331 (#33639) ggml-vulkan builds its own Shaderc. The configure step
+downloads the Shaderc, glslang and SPIRV-Tools sources (SHA256-pinned in
+`ggml/src/ggml-vulkan/cmake/shaderc/sources.json`), so it needs network
+access. On frwk-linux, `. ~/vulkan/1.*/setup-env.sh` (LunarG Vulkan SDK)
+before `cmake` is enough for b13331. Without it, configure fails with
+`Could NOT find Vulkan`. b13007 also needed
 `-DCMAKE_PREFIX_PATH=<sdk>/x86_64` to find `SPIRV-Headers`.
 
 ## Concepts: what the numbers in this document mean
@@ -212,6 +225,49 @@ host, with `LLAMA_DIR` pointing at the b13007 build:
   configs give identical ratios.
 - **`LOAD_FLAGS`** puts both models in RAM at load on both OSes, so the
   FreeBSD cold-prefill penalty stays out of the comparison.
+
+## llama.cpp b13331 vs b13007 (Qwen4)
+
+Qwen4-35B-A3B Q8_0, 2026-12-15, both builds in one session per host, idle
+host. `bench-all.sh ONLY=qwen4-q8` without `LOAD_FLAGS`, so llama-bench
+runs `--load-mode mmap` and the server uses the llama.cpp default. b13331
+was built from a `--depth 1` clone of tag `b13331`. It reports `version:
+1.1.1-dev (build 1, commit 9a576d6)`, so `bench-all.sh` labels its rows
+`b1.1.1-dev`.
+
+**llama-bench, pp4096 / tg128, b13007 → b13331:**
+
+| host | depth | pp4096 | tg128 |
+|---|------:|---|---|
+| frwk-bsd   | 0     | 1220 → 1209 | 44.47 → 45.18 |
+| frwk-bsd   | 8192  | 1112 → 1107 | 42.71 → 43.63 |
+| frwk-bsd   | 32768 | **833 → 994 (+19 %)** | 40.16 → 41.63 (+4 %) |
+| frwk-linux | 0     | 1244 → 1220 | 43.84 → 43.93 |
+| frwk-linux | 8192  | 1065 → 1070 | 41.67 → 42.52 |
+| frwk-linux | 32768 | **813 → 964 (+19 %)** | 39.31 → 41.08 (+5 %) |
+
+The gain at depth comes from QSA attention reading K/V row lists instead of
+a mask over the whole cache (#33007), with the Vulkan op for it (#34421).
+b13304 does not have #34421; b13331 is the first named release with it. At
+d=0 nothing moves: the RADV fix #33651 (MMQ magic bias off on RDNA3) did
+not show its announced 3-9 % PP here.
+
+**b13331, `llama-server` + `bench_model.py`, frwk-bsd / frwk-linux:**
+
+| prompt | TTFT | Total TPS spec-off | Total TPS MTP N=2 (acceptance) |
+|---|---|---|---|
+| ~4 k  | 3.57 / 3.51 s | 43.4 / 43.1 | **55.7 / 55.8** (0.67 / 0.67) |
+| ~32 k | 29.9 / 30.6 s | 40.8 / 40.6 | - |
+
+MTP sweep at ~4 k, frwk-bsd / frwk-linux: N=2 55.7 / 55.8, N=3 55.0 /
+54.8, N=4 53.7 / 52.2, N=5 43.7 / 42.4. N=2 stays the peak. The b13007 MTP
+figures (51.6 / 50.1, acceptance 0.63 / 0.62) come from the 2026-12-05
+session with `LOAD_FLAGS` set, not from this one, so the +8-11 % is not a
+same-session A/B.
+
+**Trap:** the first b13007 llama-bench on frwk-bsd ran right after the
+b13331 build and gave tg128 38.07 at d=0. Re-run on an idle host: 44.47,
+the 2026-12-05 figure. Let the host settle after a build before measuring.
 
 ## Qwen4-35B-A3B vs Qwen3.8-Flash-Next
 
@@ -590,16 +646,16 @@ regardless of the flag. The default recipe drops `--no-host` accordingly.
 ## Reproducing
 
 ```sh
-# On each host (frwk-bsd, frwk-linux), in a worktree so ~/llama.cpp stays put:
-git -C ~/llama.cpp fetch origin tag b13007
-git -C ~/llama.cpp worktree add --detach ~/llama.cpp-b13007 b13007
-cd ~/llama.cpp-b13007
-cmake -B build -DGGML_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
+# On each host (frwk-bsd, frwk-linux), a separate tree so ~/llama.cpp stays put:
+git clone --depth 1 --branch b13331 https://github.com/ggml-org/llama.cpp ~/llama.cpp-b13331
+cd ~/llama.cpp-b13331
+# frwk-linux: . ~/vulkan/1.*/setup-env.sh first
+# frwk-bsd: add -DCMAKE_MAKE_PROGRAM=/usr/local/bin/gmake
+cmake -B build -DGGML_VULKAN=ON -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF
 cmake --build build --config Release
 # Then, from LLM/:
 sh llmsrv.sh                   # MODEL=qwen4, the default
-LLAMA_DIR=~/llama.cpp-b13007 LOAD_FLAGS="--load-mode none --lazy-mode off" \
-  ONLY=qwen4-q8 sh bench-all.sh   # full sweep; /tmp/bench-all.md + .jsonl
+LLAMA_DIR=~/llama.cpp-b13331 ONLY=qwen4-q8 sh bench-all.sh   # full sweep; /tmp/bench-all.md + .jsonl
 ```
 
 Model registry for `bench-all.sh` lives at the top of the script; add slots

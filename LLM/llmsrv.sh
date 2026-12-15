@@ -5,7 +5,7 @@
 #   - framework2 (Ubuntu 26.04,       Mesa 26.0, Vulkan)
 #   - mac        (macOS, Metal)
 #
-# Default: qwen4 (Qwen4-35B-A3B Q8_0 + Q8_0 MTP head, llama.cpp b13007).
+# Default: qwen4 (Qwen4-35B-A3B Q8_0 + Q8_0 MTP head, llama.cpp b13331).
 # Level with Flash-Next in fbsd-quality at twice its prefill and 58 % of its
 # memory. If cold starts report 0.00 draft acceptance (Mesa 26 RADV on
 # FreeBSD), restart or run SPEC=0.
@@ -27,9 +27,9 @@ Usage: [ENV=val ...] $(basename "$0") [-h|--help]
 Environment variables:
   MODEL=qwen4
                 DEFAULT. Qwen4-35B-A3B Q8_0 (ggml-org, 49.0 GB) + its Q8_0
-                MTP head at N=2: 50.1-51.6 Total TPS at ~4 k. Needs llama.cpp
-                >= b13007 (v1.0.0 fails: "unknown pre-tokenizer type:
-                'qwen4'").
+                MTP head at N=2: 55.7-55.8 Total TPS at ~4 k on b13331.
+                Needs llama.cpp >= b13007 (v1.0.0 fails: "unknown
+                pre-tokenizer type: 'qwen4'").
   MODEL=flashnext
                 Qwen3.8-Flash-Next 125B/6B-active MoE, Unsloth Dynamic 3.1
                 UD-IQ3_XXS (83.6 GB) + self-contained Q8_0 MTP head at N=2:
@@ -43,7 +43,7 @@ Environment variables:
                 (qwen4), 262144 (flashnext). KV memory is reserved up front,
                 and cold prefill grows with filled depth: ~3.5 s (qwen4) /
                 ~8 s (flashnext) at 4 k, ~31 s / ~73 s at 32 k.
-  LLAMA_DIR=dir llama.cpp build dir (default: ~/llama.cpp-b13007)
+  LLAMA_DIR=dir llama.cpp build dir (default: ~/llama.cpp-b13331)
   JINJA=0       Disable --jinja (default is on — uses the GGUF's embedded
                 chat template, routes <think> blocks into reasoning_content,
                 and gives agent clients correct tool-call boundaries).
@@ -96,7 +96,7 @@ case "${OS}" in
     echo "unsupported OS='${OS}'" >&2; exit 1 ;;
 esac
 
-LLAMA_DIR=${LLAMA_DIR:-${HOME}/llama.cpp-b13007}
+LLAMA_DIR=${LLAMA_DIR:-${HOME}/llama.cpp-b13331}
 
 HF_HUB="${HOME}/.cache/huggingface/hub"
 

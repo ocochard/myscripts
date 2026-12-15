@@ -119,7 +119,7 @@ build/bin/llama-server \
 ```
 
 On the Strix Halo hosts, `./llmsrv.sh` with no arguments starts this
-`qwen4` recipe from `~/llama.cpp-b13007` (alias `Qwen4-35B-A3B-Q8_0-MTP`);
+`qwen4` recipe from `~/llama.cpp-b13331` (alias `Qwen4-35B-A3B-Q8_0-MTP`);
 `MODEL=flashnext` starts Qwen3.8-Flash-Next. `--batch-size 4096 --ubatch-size
 1024` was ~3% slower than 2048/512, and `--kv-unified` does nothing with one
 client.

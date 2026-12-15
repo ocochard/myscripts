@@ -1,0 +1,55 @@
+From 55fa86bfdb9fe52e6882fe5d660c70fb106a2928 Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Tue, 15 Dec 2026 15:54:06 +0100
+Subject: [PATCH] FreeBSD: batch DMU reads of non-resident pages in
+ mappedread()
+
+Once any page of a file is resident, zfs_read() sends every chunk
+through mappedread(), which reads each non-resident page with its own
+dmu_read_uio_dbuf() call.  Extend the read over the run of following
+pages that are not in the VM object, as fc79b95b5 did for Linux.
+
+Signed-off-by: Olivier Cochard <olivier@FreeBSD.org>
+---
+ module/os/freebsd/zfs/zfs_vnops_os.c | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/module/os/freebsd/zfs/zfs_vnops_os.c b/module/os/freebsd/zfs/zfs_vnops_os.c
+index eeb1f04d0..c7d11654f 100644
+--- a/module/os/freebsd/zfs/zfs_vnops_os.c
++++ b/module/os/freebsd/zfs/zfs_vnops_os.c
+@@ -570,8 +570,13 @@ mappedread_sf(znode_t *zp, int nbytes, zfs_uio_t *uio)
+  * On Read:	We "read" preferentially from memory mapped pages,
+  *		else we default from the dmu buffer.
+  *
+- * NOTE: We will always "break up" the IO into PAGESIZE uiomoves when
+- *	 the file is memory mapped.
++ * NOTE: Resident pages are copied one PAGESIZE uiomove at a time.  A run
++ *	 of non-resident pages is read from the dmu in a single call.  A
++ *	 page may become resident between the lookup and the read, but that
++ *	 is safe: zfs_read() holds the rangelock as reader, so the dmu
++ *	 contents of the range are stable (writes, truncation and
++ *	 zfs_putpages() take the writer lock) and zfs_getpages() fills a
++ *	 concurrently faulted page from those same contents.
+  */
+ int
+ mappedread(znode_t *zp, int nbytes, zfs_uio_t *uio)
+@@ -603,6 +608,15 @@ mappedread(znode_t *zp, int nbytes, zfs_uio_t *uio)
+ 			zfs_unmap_page(sf);
+ 			page_unhold(pp);
+ 		} else {
++			/*
++			 * Extend the read over the following pages that are
++			 * not in the object, so they take one dmu call.
++			 */
++			while (bytes < len && vm_page_lookup_unlocked(obj,
++			    OFF_TO_IDX(start + PAGESIZE)) == NULL) {
++				bytes += MIN(PAGESIZE, len - bytes);
++				start += PAGESIZE;
++			}
+ 			error = dmu_read_uio_dbuf(sa_get_db(zp->z_sa_hdl),
+ 			    uio, bytes, DMU_READ_PREFETCH);
+ 		}
+-- 
+2.56.1
+
