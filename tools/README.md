@@ -36,4 +36,5 @@
 - [ascii2utf8 converter](ascii2utf8)
 - [Unity asset bundle list/extract](unity-bundle.py)
 - [Audio bursts: YouTube/media audio, split on silences, extract to .wav](audio-bursts.sh)
+- [BLE sniffer](ble-sniffer/README.md): nRF52840 dongle flashed as nRF Sniffer for Bluetooth LE, used from Wireshark on FreeBSD
 - [rge](rge/README.md) — RTL8126 PHY firmware decode and compare tools (why rge(4) links at 1000baseT only)
