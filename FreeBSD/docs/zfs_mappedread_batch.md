@@ -10,8 +10,9 @@ guest script: [zfs_mappedread_batch/](zfs_mappedread_batch/).
 ## Background
 
 **Two caches.** ZFS keeps file data in its own cache, the ARC (Adaptive
-Replacement Cache), not in the kernel's page cache. Only `mmap(2)` needs
-VM pages: when a process maps a file and touches it, `zfs_getpages()`
+Replacement Cache), not in the kernel's page cache. Only `mmap(2)` and
+`sendfile(2)` need VM pages: when a process touches a mapped file, or
+sends it with `sendfile(2)` (through `VOP_GETPAGES`), `zfs_getpages()`
 (module/os/freebsd/zfs/zfs_vnops_os.c) copies the data from the ARC into
 pages of the vnode's VM object. The same bytes then live twice in memory.
 
@@ -44,14 +45,22 @@ one it copies it, else it reads that one page from the DMU:
 		}
 ```
 
-So a file with a single resident page pays one DMU call (buffer lookup,
+So a file with any resident page pays one DMU call (buffer lookup,
 locking, copy setup) per 4 KiB for every `read(2)`, instead of one per
-1 MiB chunk. Pages stay resident after `munmap(2)`, so a file that was
-mapped once keeps paying until the pages are reclaimed.
+chunk. `zfs_read()` cuts a request into chunks of
+`zfs_vnops_read_chunk_size`, 32 MiB on 64-bit systems (1 MiB on 32-bit),
+so a request of up to 32 MiB is otherwise one DMU call. Pages stay
+resident after `munmap(2)`, so a file that was mapped once keeps paying
+until the pages are reclaimed.
 
 Where this hurts in practice: llama.cpp mmaps its model files. Any
 `read(2)` of a model file while it is mapped (the MoE cache's expert reads,
-see `LLM/llama-freebsd-direct-io.md`) goes through this slow path.
+see `LLM/llama-freebsd-direct-io.md`) goes through this slow path. So does
+a `read(2)` of a file that was partly sent with `sendfile(2)`, for example
+with HTTP range requests. A file sent whole has every page resident (a
+64 MiB file on a 16-CURRENT host: 0, then 16384 of 16384 pages), so its
+reads are page copies, which the `allpages` case shows are not the slow
+part.
 
 ## The problem, measured
 
@@ -59,7 +68,10 @@ see `LLM/llama-freebsd-direct-io.md`) goes through this slow path.
 times sequential 1 MiB `pread()`s: with nothing mapped (`nomap`), after
 touching page 0 through `mmap()` (`page0`), after touching one page per
 MiB, and after touching every page (`allpages`, all copies from resident
-pages). Best of 5 reads.
+pages). Best of 5 reads. A touch makes more than one page resident: fault
+read-ahead, rounded to the 128 KiB record by `zfs_getpages()`, leaves 24
+resident pages after `page0` and 16 per MiB after `1 page/MiB` (counted
+with `mincore(2)` in the guest).
 
 bhyve guest (4 vCPUs, 8 GiB, pool on an md file, `compression=off`), stock
 kernel, 3 boots:
@@ -79,8 +91,8 @@ state per process, 3 alternating runs):
 | nomap | 12234-14097 |
 | page0 | 7035-7829 |
 
-One resident page costs 35 % of read throughput in the guest and 45 % on
-the hardware.
+Touching one page of the file costs 35 % of read throughput in the guest
+and 45 % on the hardware.
 
 ## The fix
 
@@ -109,7 +121,7 @@ same per-page fallback and could be batched the same way in a follow-up".
 
 ```mermaid
 flowchart TD
-    R["zfs_read(): chunk of up to 1 MiB"] --> C{"zn_has_cached_data()<br/>(FreeBSD: any page of the file)"}
+    R["zfs_read(): chunk of up to 32 MiB"] --> C{"zn_has_cached_data()<br/>(FreeBSD: any page of the file)"}
     C -- no --> D["one dmu_read_uio_dbuf() for the chunk"]
     C -- yes --> M["mappedread(): next page"]
     M --> H{"page_hold(): resident and valid?"}
@@ -130,13 +142,15 @@ role.
 
 **Why it is safe.** A page can be faulted in between the lookup and the
 DMU read. `zfs_read()` holds the znode rangelock as reader for the whole
-call. `zfs_write()` and `zfs_putpages()` take it as writer, and
-`zfs_getpages()` takes it as reader and fills a new page from the DMU. So
-the DMU contents of the range cannot change during the read, and a page
-faulted in meanwhile holds those same contents. A page found absent cannot
-hold data newer than the DMU, unless a writer dirties it through a mapping
-during this read: that store is concurrent with the read, and returning
-the older data is a valid result.
+call. `zfs_write()`, `zfs_putpages()`, truncation, hole punching and
+clone take it as writer, and `zfs_getpages()` takes it as reader and fills
+a new page from the DMU. So the DMU contents of the range cannot change
+during the read, and a page faulted in meanwhile holds those same
+contents. A dirty page cannot leave the object while the reader lock is
+held, because laundering goes through `zfs_putpages()`. So if a page is
+absent, its newest data is in the DMU, unless a process stores to it
+through a mapping during this read: that store is concurrent with the
+read, and returning the older data is a valid result.
 
 **A present but invalid page** (allocated, not yet filled) stops the run.
 The next iteration's `page_hold()` does not return it, and the read goes on
@@ -189,16 +203,24 @@ tested 6a6dd40f1).
 | configuration | result |
 |---|---|
 | bhyve guest, stock vs patched kernel (MRTEST = GENERIC-NODEBUG + `options ZFS`, main ef98d1782f6e), 3 boots each | 1 MiB page0: 3595-3681 -> 5533-5680 MB/s (nomap 5520-5659); 32 MiB 1 page/MiB: 2856-3001 -> 4136-4268 MB/s; allpages unchanged within noise (10187-11203 vs 10261-10878) |
-| same guest, `mappedread_test verify` (64 MiB, every 7th page dirtied through a shared mapping, request sizes 4096 to 3 MiB+7, offsets 0/1/4095, mapped and after `munmap()`) | 0 bad bytes on both kernels, 3 boots each |
+| same guest, `mappedread_test verify` (64 MiB; layouts dense: every 7th page dirtied, all pages resident; sparse: every 7th page dirtied with `MADV_RANDOM`, only those resident; permib: one page per MiB dirtied with `MADV_RANDOM`; request sizes 4096 to 3 MiB+7, offsets 0/1/4095, mapped and after `munmap()`; `mincore()` confirms each layout and that the dirtied pages stay modified through the mapped pass) | 0 bad bytes in 90 checks on both kernels, 3 boots each, plus 3 boots each with the pool on a malloc md |
+| same guest, mutant kernel whose loop ignores resident pages (`while (bytes < len)`) | dense: 0 bad bytes; sparse: 850410; permib: 22832. The sparse and permib layouts catch a batch that reads over a dirty page; dense alone does not |
 | Framework Desktop, stock vs patched zfs.ko (same kernel, de2a735951d4), single-state mode, 3 runs each | page0: 7035-7829 -> 12113-12583 MB/s; nomap 12234-14097 vs 12420-13352 |
 | same, `perf` mode, 3-4 runs each | page0: 6651-8334 -> 11507-12651 MB/s |
-| same, `verify` | 0 bad bytes |
+| same, `verify` before the sparse and permib layouts existed | 0 bad bytes, but that layout leaves every page resident, so it does not run the new loop |
 | same, llama.cpp b13331 + FreeBSD direct I/O patch, Qwen4 Q8_0 experts (32 GiB, larger than the 8 GiB ARC) read with `pread()` through the MoE cache, fresh copy of the model | 8.27 / 8.28 -> 12.50 / 12.55 tokens/s (runs 2 and 3); through mmap 7.13 -> 7.35; output identical (md5) |
 | ZFS Test Suite `mmap` group (`zfs-tests.sh -T mmap`: setup, mmap_mixed, mmap_read_001_pos, mmap_seek_001_pos, mmap_write_001_pos, mmap_ftruncate, mmap_read_truncate, mmap_eof_extend, mmap_cached_rollback, mmap_cached_receive, cleanup), bhyve guest, OpenZFS userland and ZTS built at 17d376863 (the commit the kernel's zfs-kmod reports) | 11/11 PASS on both kernels, 1 min 48 s each |
 | rest of the ZFS Test Suite | not run |
 | UFS, other architectures, `PAGE_SIZE` other than 4 KiB | not run (the code is ZFS-only; 4 KiB only) |
 
 Notes on the measurements:
+- In the 32 MiB column, patched `1 page/MiB` (4136-4268 MB/s) is faster
+  than nomap (3619-3843 MB/s). With nothing mapped, each 32 MiB request is
+  one 32 MiB DMU call; with the patch, it is DMU calls of at most 1 MiB
+  between the resident pages. That difference is the likely cause; not
+  measured.
+- A rerun of the guest A/B with the current test program (3 boots each)
+  gave 1 MiB page0 3449-3643 -> 5444-5600 MB/s, in line with the table.
 - `perf` mode reports a higher nomap rate on the hardware (19-27 GB/s) than
   single-state mode (12-14 GB/s) on both kernels. Compare ratios within one
   mode only.

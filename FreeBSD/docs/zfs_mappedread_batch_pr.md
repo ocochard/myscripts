@@ -13,8 +13,11 @@ every `zfs_read()` chunk goes through `mappedread()`. Its fallback then
 issues one `dmu_read_uio_dbuf()` per non-resident 4 KiB page. Pages stay
 resident after `munmap()`, so the cost lasts until they are reclaimed.
 
-One way to hit this in practice: llama.cpp mmaps its model files and also
-`pread()`s expert tensors from them for its MoE expert cache.
+Mapping is not the only way in: `sendfile(2)` also fills the vnode's
+pages (through `VOP_GETPAGES`), so a file partly served with `sendfile(2)`
+takes the same path on later reads. One way to hit this in practice: llama.cpp
+mmaps its model files and also `pread()`s expert tensors from them for its
+MoE expert cache.
 
 ### Description
 
@@ -44,7 +47,8 @@ whole-object `zn_has_cached_data()` on FreeBSD stays as it is.
 
 Test program (writes a file, loads it into the ARC, times sequential
 `pread()`s of the whole file with nothing mapped and after touching page 0
-through `mmap()`; best of 5 or 10 reads per run):
+through `mmap()`, which leaves 24 pages resident after fault read-ahead;
+best of 5 or 10 reads per run):
 https://github.com/ocochard/myscripts/tree/master/FreeBSD/docs/zfs_mappedread_batch
 
 **bhyve guest**, 4 vCPUs, 8 GiB, FreeBSD main ef98d1782f6e with `options ZFS`
@@ -54,8 +58,8 @@ https://github.com/ocochard/myscripts/tree/master/FreeBSD/docs/zfs_mappedread_ba
 | state | 1 MiB reads, stock | 1 MiB reads, patched | 32 MiB reads, stock | 32 MiB reads, patched |
 |---|---|---|---|---|
 | nothing mapped | 5520-5607 MB/s | 5542-5659 MB/s | 3657-3843 MB/s | 3619-3700 MB/s |
-| page 0 resident | 3595-3681 MB/s | 5533-5680 MB/s | 2825-3001 MB/s | 3594-3669 MB/s |
-| 1 page per MiB resident | 3579-3695 MB/s | 5466-5620 MB/s | 2856-3001 MB/s | 4136-4268 MB/s |
+| page 0 touched (24 pages resident) | 3595-3681 MB/s | 5533-5680 MB/s | 2825-3001 MB/s | 3594-3669 MB/s |
+| 1 page per MiB touched (16 pages per MiB resident) | 3579-3695 MB/s | 5466-5620 MB/s | 2856-3001 MB/s | 4136-4268 MB/s |
 | all pages resident | 10187-11203 MB/s | 10261-10878 MB/s | 7061-7231 MB/s | 6831-7095 MB/s |
 
 **Bare metal**, Ryzen AI MAX+ 395, 128 GiB, FreeBSD main de2a735951d4,
@@ -66,18 +70,24 @@ runs per boot, 1 MiB reads of a 1 GiB file in the ARC:
 | state | stock | patched |
 |---|---|---|
 | nothing mapped | 12234-14097 MB/s | 12420-13352 MB/s |
-| page 0 resident | 7035-7829 MB/s | 12113-12583 MB/s |
+| page 0 touched | 7035-7829 MB/s | 12113-12583 MB/s |
 
 Same machine, application case: llama.cpp reading 32 GiB of MoE experts
 with `pread()` from its own mmap'd model files (larger than the 8 GiB ARC,
 so reads come from the pool): 8.3 -> 12.5 tokens/s, identical output. The
 same workload reading through the mapping instead: 7.1 -> 7.4 tokens/s.
 
-Correctness: a test that dirties every 7th page of a 64 MiB file through a
+Correctness: a test that dirties pages of a 64 MiB file through a
 `MAP_SHARED` mapping, then compares `pread()` against the expected bytes
 for request sizes from 4096 to 3 MiB+7 at offsets 0, 1 and 4095, with the
-mapping kept and after `munmap()`: no mismatch, on both kernels, guest and
-bare metal.
+mapping kept and after `munmap()`. Three layouts: every 7th page dirtied
+with all pages resident; every 7th page dirtied under `MADV_RANDOM`, so
+only those pages are resident; one page per MiB dirtied under
+`MADV_RANDOM`. `mincore()` checks that each layout is reached and that the
+dirtied pages stay modified during the reads. In the guest: no mismatch
+in 90 checks on both kernels, 3 boots each. A mutant kernel whose loop
+ignores resident pages fails the two sparse layouts (850410 and 22832 bad
+bytes) and passes the dense one.
 
 ZFS Test Suite, `-T mmap` (OpenZFS userland and ZTS built at 17d376863,
 matching the kernel module), in the guest: 11/11 PASS on both kernels.
