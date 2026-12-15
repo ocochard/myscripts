@@ -255,14 +255,49 @@ Recording is `dd` from `/dev/dsp`. RAPL package energy from MSR
   runs differ by 0.25 W, so that is the precision of one 60 s run. Wall
   power not measured.
 
-Not measured yet: the latency of the first recorded block (Wine capture
-start), and `-O`.
+### First recorded data
+
+ser6, 2026-12-15, 10 tries per row, client format 32-bit stereo 48 kHz,
+250 ms read per try. `block` is a blocking `read()` of 8 ms, `wine`
+models wineoss: `O_NONBLOCK`, read what is there every 10 ms. Script:
+[virtual_oss_partial_read/firstread.py](virtual_oss_partial_read/firstread.py).
+
+"Silent start" is how long the recording starts with silence. A first
+version counted exact zero frames and found none even on a
+`-R /dev/null` instance: the mixer dithers recorded samples
+(`rx_noise_rem`), so virtual_oss's silence peaks at 256 at 32 bits. The
+microphone's noise floor peaks around 10^6, so the script counts frames
+under 4096; it reads the whole 256 ms window as silent on `-R /dev/null`.
+
+| device | mode | first data, median / max | silent start, median / max |
+|---|---|---|---|
+| stock service `-f` | block | 7.9 / 8.2 ms | 0 / 0 ms |
+| stock service `-f` | wine | 10.5 / 10.9 ms | 0 / 0 ms |
+| `-A 2000`, closed at each open (3 s pause) | block | 7.1 / 7.3 ms | 8 / 8 ms |
+| `-A 2000`, closed at each open (3 s pause) | wine | 10.5 / 10.7 ms | 8 / 8 ms |
+| `-A 2000`, still open (0.2 s pause) | block | 7.9 / 7.9 ms | 0 / 8 ms |
+| `-A 2000`, still open (0.2 s pause) | wine | 10.4 / 10.5 ms | 0 / 0 ms |
+
+- No added latency: the first data comes as fast as with the device
+  always open.
+- When the device was closed, the first block (8 ms, one `-s`) is
+  silence: the client's first read lands in a turn of the loop that is
+  already on the closed path, which records silence; the device opens on
+  the next turn. To a program this looks like 8 ms of a quiet room.
+  The alternative, giving recording clients nothing while closed, would
+  delay their first data by one block instead.
+- One of the 10 `block` tries with the device still open also started
+  with 8 ms of silence; not explained.
+
+Not measured yet: real Wine capture (the `wine` mode is a model), and
+`-O`.
 
 ## Plan
 
 1. Done: drift, prototype, switch glitch.
 2. Done: system instance on `-A 2000`, interrupts and power.
-3. Check the Wine capture start.
+3. Done with a model: first-read latency. Still to do: real Wine
+   capture, `-O`.
 4. Commit the prototype as patch 0006 of the series.
 5. Send the series upstream, then propose the rc.d default change
    separately: it changes behaviour for every user.
