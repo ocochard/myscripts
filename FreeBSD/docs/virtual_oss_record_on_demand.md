@@ -3,8 +3,10 @@
 Design proposal for Problem 1 of [virtual_oss.md](virtual_oss.md): with
 the default `-f /dev/dspN`, virtual_oss reads the microphone all the time,
 which costs about 750 hdac interrupts a second on ser6 (937 instead of
-187) whether or not anything records. Status: prototype on branch `virtual_oss-ondemand` of `~/freebsd-src-voss`,
-not committed; see [Prototype](#prototype).
+187) whether or not anything records. Status: patch 0006 of the series,
+[virtual_oss_patches/](virtual_oss_patches/), branch
+`virtual_oss-ondemand` of `~/freebsd-src-voss`; see
+[Prototype](#prototype).
 
 Source references are to `usr.sbin/virtual_oss/virtual_oss/` and
 `lib/virtual_oss/` in FreeBSD main (6dc19a71f70c), with the patch series
@@ -143,8 +145,8 @@ channel count only changes how `format_remix()` spreads zeros.
    first `read()` (Wine's capture start-up) need checking.
 4. **`-O` and synchronized profiles**: the null backend does not wait
    when `voss_has_synchronization` is set, the synchronized client paces
-   the loop. On demand must keep that path; first version can refuse the
-   option together with `-O`.
+   the loop. On demand must keep that path. Measured: works, see
+   [With `-O`](#with--o).
 
 ### Drift measurement
 
@@ -194,7 +196,7 @@ recording device is open is visible from the test as the number of
 
 ## Prototype
 
-Branch `virtual_oss-ondemand` on top of the series, uncommitted.  It is
+Patch 0006, on top of the series.  It is
 simpler than the proposal: no STARTING state.  When something records,
 the loop opens the device and its next blocking `read()` starts the
 capture (the kernel starts a channel on its first read or poll).  The
@@ -289,15 +291,47 @@ under 4096; it reads the whole 256 ms window as silent on `-R /dev/null`.
 - One of the 10 `block` tries with the device still open also started
   with 8 ms of silence; not explained.
 
-Not measured yet: real Wine capture (the `wine` mode is a model), and
-`-O`.
+### With `-O`
+
+`-O` makes the playback device the master: `voss_has_synchronization`
+is set, so the null recording path does not sleep and the loop is paced
+by the blocking `write()` to the card. The man page pairs `-O` with
+`-R /dev/null`, where `-A` only opens and closes the null backend; the
+case where `-A` really opens a card is `-O dev -R dev`, not documented
+but accepted.
+
+ser6, 2026-12-15, a second instance per row, 10 s idle then 3 cycles of
+reading 1 s from its device (3 s apart, longer than the 2 s idle time).
+Underruns are the `xruns` of the instance's playback channel in
+`sndctl -f /dev/dsp3 -v` (`sndctl -o -v` prints keys without values on
+this CURRENT). Freezing an instance for 0.3 s with `SIGSTOP` gives 321
+xruns, so the counter sees underruns. Scripts:
+[virtual_oss_partial_read/sync.sh](virtual_oss_partial_read/sync.sh),
+`xruns.py`, `rec1s.py`.
+
+| arguments | playback xruns, idle + 3 cycles | 1 s read takes | recorded peak | capture channel idle / reading / 3 s after |
+|---|---|---|---|---|
+| `-O dsp3 -R /dev/null` | 0 | 0.996 to 1.000 s | 256 (dither) | 0 / 0 / 0 |
+| `-A 2000 -O dsp3 -R /dev/null` | 0 | 0.997 to 1.003 s | 256 (dither) | 0 / 0 / 0 |
+| `-O dsp3 -R dsp3` | 0 | 0.996 to 0.999 s | 8.1 to 11.1 x 10^6 | 1 / 1 / 1 |
+| `-A 2000 -O dsp3 -R dsp3` | 0 | 1.001 to 1.010 s | 6.2 to 14.9 x 10^6 | 0 / 1 / 0 |
+| `-A 2000 -f dsp3` | 0 | 0.994 to 1.001 s | 14.6 to 29.8 x 10^6 | 0 / 1 / 0 |
+
+- `-O` works with `-A`: no underrun, recording in real time, and the
+  capture channel opens and closes as without `-O`. No need to refuse
+  the combination.
+- `-L` (a synchronized loopback as master, with `-f /dev/null`) has no
+  card to open; the closed path behaves as the null backend it replaces
+  (no sleep when a synchronized client exists).
+
+Not measured yet: real Wine capture (the `wine` mode is a model).
 
 ## Plan
 
 1. Done: drift, prototype, switch glitch.
 2. Done: system instance on `-A 2000`, interrupts and power.
-3. Done with a model: first-read latency. Still to do: real Wine
-   capture, `-O`.
-4. Commit the prototype as patch 0006 of the series.
+3. Done: first-read latency (with a model of Wine), `-O`. Still to do:
+   real Wine capture.
+4. Done: patch 0006.
 5. Send the series upstream, then propose the rc.d default change
    separately: it changes behaviour for every user.

@@ -1,0 +1,693 @@
+From 2e36eb4aafad0fb1d33ae446e78ed1c4b73b1327 Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Tue, 15 Dec 2026 14:20:46 +0100
+Subject: [PATCH] virtual_oss(8): Open the recording device only while
+ something records
+
+virtual_oss reads its recording device all the time, because that
+read() paces the mixer.  With the default rc.d arguments (-f /dev/dspN)
+the card therefore captures from boot to shutdown even when no program
+records: on a Ryzen 7 7735HS with an HDA codec this costs about 750
+interrupts a second and 0.6 W of package power.
+
+Add -A <milliseconds>: the recording device is opened when something
+uses its samples (a client that reads, an input monitor or the audio
+delay locator) and closed when nothing has used them for that long.
+While it is closed the loop takes silence paced by the system clock, as
+with -R /dev/null, and the playback device stays open, so switching does
+not interrupt playback.  Without -A nothing changes.
+
+On that machine, with the rc.d arguments plus -A 2000: 187 instead of
+936 hdac interrupts a second while nothing records, no playback
+underrun over the switches, and the first recorded data arrives as fast
+as with the device always open.  It also works with -O.
+
+Add 5 test cases on snd_dummy(4).
+---
+ usr.sbin/virtual_oss/tests/Makefile           |   2 +-
+ usr.sbin/virtual_oss/tests/virtual_oss_test.c | 243 +++++++++++++++++-
+ usr.sbin/virtual_oss/virtual_oss/int.h        |   1 +
+ usr.sbin/virtual_oss/virtual_oss/main.c       |   9 +-
+ .../virtual_oss/virtual_oss/virtual_oss.8     |  12 +-
+ .../virtual_oss/virtual_oss/virtual_oss.c     | 179 ++++++++++---
+ 6 files changed, 391 insertions(+), 55 deletions(-)
+
+diff --git a/usr.sbin/virtual_oss/tests/Makefile b/usr.sbin/virtual_oss/tests/Makefile
+index 01a06c25cd31..24b98f1065e6 100644
+--- a/usr.sbin/virtual_oss/tests/Makefile
++++ b/usr.sbin/virtual_oss/tests/Makefile
+@@ -3,6 +3,6 @@ PACKAGE=	tests
+ ATF_TESTS_C=	virtual_oss_test
+ 
+ CFLAGS+=	-I${SRCTOP}/usr.sbin/virtual_oss/virtual_oss
+-LIBADD=		pthread
++LIBADD=		pthread util
+ 
+ .include <bsd.test.mk>
+diff --git a/usr.sbin/virtual_oss/tests/virtual_oss_test.c b/usr.sbin/virtual_oss/tests/virtual_oss_test.c
+index 033e172f0426..965489160796 100644
+--- a/usr.sbin/virtual_oss/tests/virtual_oss_test.c
++++ b/usr.sbin/virtual_oss/tests/virtual_oss_test.c
+@@ -7,7 +7,8 @@
+ /*
+  * Each test case runs a private virtual_oss(8) instance on the null backend
+  * (-f /dev/null), so no sound card is needed, and talks to it through its
+- * OSS device and its loopback device.  The binary under test can be changed
++ * OSS device and its loopback device.  The cases about the recording device
++ * (-A) use the snd_dummy(4) card instead.  The binary under test can be changed
+  * with the "virtual_oss" configuration variable, for example:
+  *
+  *   kyua test -v test_suites.FreeBSD.virtual_oss=/path/to/virtual_oss
+@@ -16,6 +17,8 @@
+ #include <sys/types.h>
+ #include <sys/procctl.h>
+ #include <sys/soundcard.h>
++#include <sys/sysctl.h>
++#include <sys/user.h>
+ #include <sys/wait.h>
+ 
+ #include <atf-c.h>
+@@ -27,6 +30,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
++#include <libutil.h>
+ 
+ #include "virtual_oss.h"
+ 
+@@ -52,16 +56,19 @@ voss_stop(void)
+ }
+ 
+ /*
+- * Start virtual_oss with a mixing block of block_ms milliseconds and, if
+- * filter is not zero, a playback filter of that many samples on the main
+- * device, then wait for its devices to appear.
++ * Start virtual_oss on the sound device "dev" with a mixing block of
++ * block_ms milliseconds and, if filter is not zero, a playback filter of
++ * that many samples on the main device, then wait for its devices to
++ * appear.  If idle_ms is not negative, the recording device is opened only
++ * while something records (-A idle_ms).
+  */
+ static void
+-voss_start_filter(const atf_tc_t *tc, int block_ms, int filter)
++voss_exec(const atf_tc_t *tc, const char *dev, int block_ms, int filter,
++    int idle_ms)
+ {
+-	const char *bin;
+-	char loop[48], ctl[48], block[16], fsize[16];
+-	int i, pdeathsig;
++	const char *bin, *argv[32];
++	char loop[48], ctl[48], block[16], fsize[16], idle[16];
++	int argc, i, pdeathsig;
+ 
+ 	bin = atf_tc_get_config_var_wd(tc, "virtual_oss",
+ 	    "/usr/sbin/virtual_oss");
+@@ -70,6 +77,7 @@ voss_start_filter(const atf_tc_t *tc, int block_ms, int filter)
+ 	snprintf(ctl, sizeof(ctl), "%s.ctl", dsp_name);
+ 	snprintf(block, sizeof(block), "%dms", block_ms);
+ 	snprintf(fsize, sizeof(fsize), "%d", filter);
++	snprintf(idle, sizeof(idle), "%d", idle_ms);
+ 	snprintf(dsp_path, sizeof(dsp_path), "/dev/%s", dsp_name);
+ 	snprintf(loop_path, sizeof(loop_path), "/dev/%s", loop);
+ 
+@@ -79,9 +87,37 @@ voss_start_filter(const atf_tc_t *tc, int block_ms, int filter)
+ 		/* Do not outlive the test program. */
+ 		pdeathsig = SIGTERM;
+ 		(void)procctl(P_PID, 0, PROC_PDEATHSIG_CTL, &pdeathsig);
+-		execl(bin, bin, "-S", "-C", "2", "-c", "2", "-r", "48000", "-b",
+-		    "16", "-s", block, "-f", "/dev/null", "-G", fsize, "-d",
+-		    dsp_name, "-G", "0", "-l", loop, "-t", ctl, (char *)NULL);
++		argc = 0;
++		argv[argc++] = bin;
++		argv[argc++] = "-S";
++		argv[argc++] = "-C";
++		argv[argc++] = "2";
++		argv[argc++] = "-c";
++		argv[argc++] = "2";
++		argv[argc++] = "-r";
++		argv[argc++] = "48000";
++		argv[argc++] = "-b";
++		argv[argc++] = "16";
++		argv[argc++] = "-s";
++		argv[argc++] = block;
++		if (idle_ms >= 0) {
++			argv[argc++] = "-A";
++			argv[argc++] = idle;
++		}
++		argv[argc++] = "-f";
++		argv[argc++] = dev;
++		argv[argc++] = "-G";
++		argv[argc++] = fsize;
++		argv[argc++] = "-d";
++		argv[argc++] = dsp_name;
++		argv[argc++] = "-G";
++		argv[argc++] = "0";
++		argv[argc++] = "-l";
++		argv[argc++] = loop;
++		argv[argc++] = "-t";
++		argv[argc++] = ctl;
++		argv[argc] = NULL;
++		execv(bin, __DECONST(char **, argv));
+ 		_exit(127);
+ 	}
+ 	atexit(voss_stop);
+@@ -94,12 +130,82 @@ voss_start_filter(const atf_tc_t *tc, int block_ms, int filter)
+ 	atf_tc_fail("virtual_oss (%s) did not create %s", bin, dsp_path);
+ }
+ 
++static void
++voss_start_filter(const atf_tc_t *tc, int block_ms, int filter)
++{
++	voss_exec(tc, "/dev/null", block_ms, filter, -1);
++}
++
+ static void
+ voss_start(const atf_tc_t *tc, int block_ms)
+ {
+ 	voss_start_filter(tc, block_ms, 0);
+ }
+ 
++/*
++ * Return the device node of the snd_dummy(4) card.
++ */
++static void
++dummy_dsp(char *path, size_t len)
++{
++	char name[32], desc[64];
++	size_t dlen;
++	int unit;
++
++	for (unit = 0; unit != 64; unit++) {
++		snprintf(name, sizeof(name), "dev.pcm.%d.%%desc", unit);
++		dlen = sizeof(desc);
++		if (sysctlbyname(name, desc, &dlen, NULL, 0) != 0)
++			continue;
++		if (strncmp(desc, "Dummy Audio Device", 18) == 0) {
++			snprintf(path, len, "/dev/dsp%d", unit);
++			return;
++		}
++	}
++	atf_tc_fail("no snd_dummy device found");
++}
++
++/*
++ * Return how many descriptors virtual_oss holds open for reading on the
++ * sound device "dev": 1 if it records from it, else 0.
++ */
++static int
++rec_fds(const char *dev)
++{
++	struct kinfo_file *kif;
++	int cnt, i, n;
++
++	kif = kinfo_getfile(voss_pid, &cnt);
++	ATF_REQUIRE(kif != NULL);
++	n = 0;
++	for (i = 0; i != cnt; i++) {
++		if (kif[i].kf_type == KF_TYPE_VNODE &&
++		    (kif[i].kf_flags & KF_FLAG_READ) != 0 &&
++		    strcmp(kif[i].kf_path, dev) == 0)
++			n++;
++	}
++	free(kif);
++	return (n);
++}
++
++/*
++ * Wait up to two seconds for virtual_oss to hold "want" recording
++ * descriptors on "dev", and return how many it holds.
++ */
++static int
++rec_fds_wait(const char *dev, int want)
++{
++	int i, n;
++
++	for (i = 0; i != 40; i++) {
++		n = rec_fds(dev);
++		if (n == want)
++			break;
++		usleep(50000);
++	}
++	return (n);
++}
++
+ static int
+ dsp_open(const char *path, int flags)
+ {
+@@ -457,6 +563,116 @@ ATF_TC_BODY(filter_keeps_samples, tc)
+ 	    "wrote %zu frames, %zu played", written, played);
+ }
+ 
++VOSS_TC_HEAD(record_closed_when_idle,
++    "With -A, the recording device is closed while nothing records");
++ATF_TC_BODY(record_closed_when_idle, tc)
++{
++	char dev[32];
++
++	dummy_dsp(dev, sizeof(dev));
++	voss_exec(tc, dev, 20, 0, 200);
++	usleep(500000);
++	ATF_REQUIRE_EQ_MSG(rec_fds(dev), 0, "%s open for recording", dev);
++}
++
++VOSS_TC_HEAD(record_opens_on_read,
++    "With -A, a client that reads opens the recording device and gets "
++    "data");
++ATF_TC_BODY(record_opens_on_read, tc)
++{
++	char dev[32], buf[RATE / 50 * FRAME_BYTES];
++	ssize_t n;
++	int dsp;
++
++	dummy_dsp(dev, sizeof(dev));
++	voss_exec(tc, dev, 20, 0, 200);
++	dsp = dsp_open(dsp_path, O_RDONLY);
++	n = read(dsp, buf, sizeof(buf));
++	ATF_REQUIRE_MSG(n == (ssize_t)sizeof(buf), "read: %zd bytes", n);
++	ATF_REQUIRE_EQ_MSG(rec_fds_wait(dev, 1), 1,
++	    "%s not open for recording", dev);
++	close(dsp);
++}
++
++VOSS_TC_HEAD(record_closes_when_idle,
++    "With -A, the recording device is closed again once the last "
++    "client stops recording");
++ATF_TC_BODY(record_closes_when_idle, tc)
++{
++	char dev[32], buf[RATE / 50 * FRAME_BYTES];
++	int dsp;
++
++	dummy_dsp(dev, sizeof(dev));
++	voss_exec(tc, dev, 20, 0, 200);
++	dsp = dsp_open(dsp_path, O_RDONLY);
++	ATF_REQUIRE(read(dsp, buf, sizeof(buf)) > 0);
++	ATF_REQUIRE_EQ(rec_fds_wait(dev, 1), 1);
++	close(dsp);
++	ATF_REQUIRE_EQ_MSG(rec_fds_wait(dev, 0), 0,
++	    "%s still open for recording", dev);
++}
++
++VOSS_TC_HEAD(play_only_no_record,
++    "With -A, a client opened read-write that only plays does not open "
++    "the recording device");
++ATF_TC_BODY(play_only_no_record, tc)
++{
++	char dev[32];
++	int dsp;
++
++	dummy_dsp(dev, sizeof(dev));
++	voss_exec(tc, dev, 20, 0, 200);
++	dsp = dsp_open(dsp_path, O_RDWR);
++	write_tone(dsp, RATE / 5);
++	ATF_REQUIRE_EQ_MSG(rec_fds(dev), 0, "%s open for recording", dev);
++	close(dsp);
++}
++
++static void *
++reader_run(void *arg)
++{
++	char buf[RATE / 50 * FRAME_BYTES];
++	int dsp, i;
++
++	(void)arg;
++	usleep(200000);
++	dsp = open(dsp_path, O_RDONLY);
++	if (dsp == -1)
++		return (NULL);
++	for (i = 0; i != 10; i++)
++		(void)read(dsp, buf, sizeof(buf));
++	close(dsp);
++	return (NULL);
++}
++
++VOSS_TC_HEAD(record_switch_no_gap,
++    "With -A, opening and closing the recording device does not "
++    "interrupt playback");
++ATF_TC_BODY(record_switch_no_gap, tc)
++{
++	struct recorder rec;
++	pthread_t thr;
++	char dev[32];
++	size_t frames;
++	int dsp;
++
++	dummy_dsp(dev, sizeof(dev));
++	voss_exec(tc, dev, 20, 0, 0);
++	record_start(&rec);
++	dsp = dsp_open(dsp_path, O_WRONLY);
++	/* A reader starts and stops recording during this one second. */
++	ATF_REQUIRE(pthread_create(&thr, NULL, reader_run, NULL) == 0);
++	frames = RATE;
++	write_tone(dsp, frames);
++	ATF_REQUIRE(pthread_join(thr, NULL) == 0);
++	record_stop(&rec);
++	close(dsp);
++	ATF_REQUIRE_MSG(rec.gap == 0, "%zu ms of silence inside the stream",
++	    rec.gap * 1000 / RATE);
++	ATF_REQUIRE_MSG(rec.loud >= frames - frames / 50,
++	    "wrote %zu frames, %zu played", frames, rec.loud);
++}
++
+ ATF_TP_ADD_TCS(tp)
+ {
+ 	ATF_TP_ADD_TC(tp, devices_created);
+@@ -471,6 +687,11 @@ ATF_TP_ADD_TCS(tp)
+ 	ATF_TP_ADD_TC(tp, partial_block_played);
+ 	ATF_TP_ADD_TC(tp, underrun_frees_buffer);
+ 	ATF_TP_ADD_TC(tp, filter_keeps_samples);
++	ATF_TP_ADD_TC(tp, record_closed_when_idle);
++	ATF_TP_ADD_TC(tp, record_opens_on_read);
++	ATF_TP_ADD_TC(tp, record_closes_when_idle);
++	ATF_TP_ADD_TC(tp, play_only_no_record);
++	ATF_TP_ADD_TC(tp, record_switch_no_gap);
+ 
+ 	return (atf_no_error());
+ }
+diff --git a/usr.sbin/virtual_oss/virtual_oss/int.h b/usr.sbin/virtual_oss/virtual_oss/int.h
+index 79afa5405b1a..faa4b9dac224 100644
+--- a/usr.sbin/virtual_oss/virtual_oss/int.h
++++ b/usr.sbin/virtual_oss/virtual_oss/int.h
+@@ -250,6 +250,7 @@ extern uint8_t voss_libsamplerate_enable;
+ extern uint8_t voss_libsamplerate_quality;
+ extern int voss_is_recording;
+ extern int voss_has_synchronization;
++extern int voss_rx_idle_ms;
+ extern char voss_dsp_rx_device[VMAX_STRING];
+ extern char voss_dsp_tx_device[VMAX_STRING];
+ extern char voss_ctl_device[VMAX_STRING];
+diff --git a/usr.sbin/virtual_oss/virtual_oss/main.c b/usr.sbin/virtual_oss/virtual_oss/main.c
+index e911adfab037..c5565d60fd1f 100644
+--- a/usr.sbin/virtual_oss/virtual_oss/main.c
++++ b/usr.sbin/virtual_oss/virtual_oss/main.c
+@@ -1641,6 +1641,7 @@ uint8_t	voss_libsamplerate_enable;
+ uint8_t	voss_libsamplerate_quality = SRC_SINC_FASTEST;
+ int	voss_is_recording = 1;
+ int	voss_has_synchronization;
++int	voss_rx_idle_ms = -1;
+ volatile sig_atomic_t voss_exit = 0;
+ 
+ static int voss_do_background;
+@@ -1732,6 +1733,7 @@ usage(void)
+ 	    "\t" "-c 2 -m 0,0,1,1 [-w wav.1] -d vdsp.1 \\\n"
+ 	    "\t" "-c 2 -m 0,0,1,1 [-w wav.loopback] -l vdsp.loopback \\\n"
+ 	    "\t" "-c 2 -m 0,0,1,1 [-w wav.loopback] -L vdsp.loopback \\\n"
++	    "\t" "-A <ms> # close the recording device when idle \\\n"
+ 	    "\t" "-B # run in background \\\n"
+ 	    "\t" "-s <samples> or <milliseconds>ms \\\n"
+ 	    "\t" "-S # enable automatic resampling using libsamplerate \\\n"
+@@ -2078,7 +2080,7 @@ parse_options(int narg, char **pparg, int is_main)
+ 	float samples_ms;
+ 
+ 	if (is_main)
+-		optstr = "N:J:k:H:o:F:G:w:e:p:a:C:c:r:b:f:g:x:i:m:M:d:l:L:s:t:h?O:P:Q:R:SBD:E:";
++		optstr = "A:N:J:k:H:o:F:G:w:e:p:a:C:c:r:b:f:g:x:i:m:M:d:l:L:s:t:h?O:P:Q:R:SBD:E:";
+ 	else
+ 		optstr = "F:G:w:e:p:a:c:b:f:m:M:d:l:L:s:O:P:R:E:";
+ 
+@@ -2090,6 +2092,11 @@ parse_options(int narg, char **pparg, int is_main)
+ 
+ 	while ((c = getopt(narg, pparg, optstr)) != -1) {
+ 		switch (c) {
++		case 'A':
++			voss_rx_idle_ms = atoi(optarg);
++			if (voss_rx_idle_ms < 0)
++				return ("Invalid recording idle time");
++			break;
+ 		case 'B':
+ 			voss_do_background = 1;
+ 			break;
+diff --git a/usr.sbin/virtual_oss/virtual_oss/virtual_oss.8 b/usr.sbin/virtual_oss/virtual_oss/virtual_oss.8
+index 04343cb94689..d4bf246a3dc4 100644
+--- a/usr.sbin/virtual_oss/virtual_oss/virtual_oss.8
++++ b/usr.sbin/virtual_oss/virtual_oss/virtual_oss.8
+@@ -23,7 +23,7 @@
+ .\" SUCH DAMAGE.
+ .\"
+ .\"
+-.Dd June 24, 2026
++.Dd December 15, 2026
+ .Dt VIRTUAL_OSS 8
+ .Os
+ .Sh NAME
+@@ -54,6 +54,16 @@ Left channel is zero and right channel is one.
+ .Pp
+ The following options are available:
+ .Bl -tag -width indent
++.It Fl A Ar milliseconds
++Open the recording device only while something records from it: a client
++that reads, an input monitor or the audio delay locator.
++The device is closed when nothing has recorded for
++.Ar milliseconds .
++While it is closed, the system clock paces the mixer, as with a recording
++device of
++.Pa /dev/null ,
++and the playback device stays open.
++Without this option the recording device is always open.
+ .It Fl B
+ Run program in background.
+ .It Fl S
+diff --git a/usr.sbin/virtual_oss/virtual_oss/virtual_oss.c b/usr.sbin/virtual_oss/virtual_oss/virtual_oss.c
+index ee6660a57af8..3e186df8736f 100644
+--- a/usr.sbin/virtual_oss/virtual_oss/virtual_oss.c
++++ b/usr.sbin/virtual_oss/virtual_oss/virtual_oss.c
+@@ -41,6 +41,9 @@
+ #include "backend.h"
+ #include "int.h"
+ 
++/* Time before opening the recording device again after a failure. */
++#define	RX_RETRY_NS	2000000000ULL
++
+ uint64_t
+ virtual_oss_timestamp(void)
+ {
+@@ -256,6 +259,60 @@ virtual_oss_mixer_core(const int64_t *src, int64_t *dst,
+ 	}
+ }
+ 
++/*
++ * Return the sample formats a backend may choose from for the configured
++ * sample width.
++ */
++static int
++virtual_oss_fmt_mask(void)
++{
++	switch (voss_dsp_bits) {
++	case 8:
++		return (AFMT_S8 | AFMT_U8);
++	case 16:
++		return (AFMT_S16_BE | AFMT_S16_LE | AFMT_U16_BE | AFMT_U16_LE);
++	case 24:
++		return (AFMT_S24_BE | AFMT_S24_LE | AFMT_U24_BE | AFMT_U24_LE);
++	case 32:
++		return (AFMT_S32_BE | AFMT_S32_LE | AFMT_U32_BE | AFMT_U32_LE |
++		    AFMT_F32_BE | AFMT_F32_LE);
++	default:
++		return (0);
++	}
++}
++
++/*
++ * Return true if anything uses the samples of the recording device: a
++ * client that records, an input monitor or the audio delay locator.
++ */
++static bool
++virtual_oss_rx_wanted(void) __requires_exclusive(atomic_mtx)
++{
++	vprofile_t *pvp;
++	vclient_t *pvc;
++
++	if (TAILQ_FIRST(&virtual_monitor_input) != NULL || voss_ad_enabled)
++		return (true);
++	TAILQ_FOREACH(pvp, &virtual_profile_client_head, entry) {
++		TAILQ_FOREACH(pvc, &pvp->head, entry) {
++			if (pvc->rx_enabled != 0 && (voss_is_recording != 0 ||
++			    pvc->type == VTYPE_OSS_DAT))
++				return (true);
++		}
++	}
++	return (false);
++}
++
++static int
++virtual_oss_rx_open(struct voss_backend *rx_be, int bufsize, int *pchn,
++    int *pfmt)
++{
++	*pchn = voss_dsp_max_channels;
++	*pfmt = virtual_oss_fmt_mask();
++	return (rx_be->open(rx_be, voss_dsp_rx_device, voss_dsp_sample_rate,
++	    bufsize, pchn, pfmt));
++}
++
+ void   *
+ virtual_oss_process(void *arg __unused)
+ {
+@@ -285,6 +342,9 @@ virtual_oss_process(void *arg __unused)
+ 	int buffer_dsp_tx_size;
+ 	uint64_t nice_timeout = 0;
+ 	uint64_t last_timestamp;
++	uint64_t rx_last_wanted = 0;
++	uint64_t rx_next_try = 0;
++	uint64_t rx_idle_ns;
+ 	int blocks;
+ 	int volume;
+ 	int x_off;
+@@ -299,6 +359,7 @@ virtual_oss_process(void *arg __unused)
+ 	int64_t *buffer_orig;
+ 
+ 	bool need_delay = false;
++	bool rx_open;
+ 
+ 	buffer_dsp_max_size = voss_dsp_samples *
+ 	    voss_dsp_max_channels * (voss_dsp_bits / 8);
+@@ -317,6 +378,8 @@ virtual_oss_process(void *arg __unused)
+ 	    buffer_data == NULL || buffer_orig == NULL)
+ 		errx(1, "Cannot allocate buffer memory");
+ 
++	rx_idle_ns = (uint64_t)voss_rx_idle_ms * 1000000ULL;
++
+ 	while (1) {
+ 		rx_be->close(rx_be);
+ 		tx_be->close(tx_be);
+@@ -332,44 +395,26 @@ virtual_oss_process(void *arg __unused)
+ 		rx_be = voss_rx_backend;
+ 		tx_be = voss_tx_backend;
+ 
+-		switch (voss_dsp_bits) {
+-		case 8:
+-			rx_fmt = tx_fmt =
+-			    AFMT_S8 | AFMT_U8;
+-			break;
+-		case 16:
+-			rx_fmt = tx_fmt =
+-			    AFMT_S16_BE | AFMT_S16_LE |
+-			    AFMT_U16_BE | AFMT_U16_LE;
+-			break;
+-		case 24:
+-			rx_fmt = tx_fmt =
+-			    AFMT_S24_BE | AFMT_S24_LE |
+-			    AFMT_U24_BE | AFMT_U24_LE;
+-			break;
+-		case 32:
+-			rx_fmt = tx_fmt =
+-			    AFMT_S32_BE | AFMT_S32_LE |
+-			    AFMT_U32_BE | AFMT_U32_LE |
+-			    AFMT_F32_BE | AFMT_F32_LE;
+-			break;
+-		default:
+-			rx_fmt = tx_fmt = 0;
+-			break;
+-		}
+-
++		/*
++		 * With -A, the recording device is opened only when something
++		 * records, see below.
++		 */
++		rx_open = false;
+ 		rx_chn = voss_dsp_max_channels;
+-
+-		if (rx_be->open(rx_be, voss_dsp_rx_device, voss_dsp_sample_rate,
+-		    buffer_dsp_half_size, &rx_chn, &rx_fmt) < 0) {
+-			need_delay = true;
+-			continue;
++		if (voss_rx_idle_ms < 0) {
++			if (virtual_oss_rx_open(rx_be, buffer_dsp_half_size,
++			    &rx_chn, &rx_fmt) < 0) {
++				need_delay = true;
++				continue;
++			}
++			rx_open = true;
+ 		}
+ 
+ 		buffer_dsp_rx_sample_size = rx_chn * (voss_dsp_bits / 8);
+ 		buffer_dsp_rx_size = voss_dsp_samples * buffer_dsp_rx_sample_size;
+ 
+ 		tx_chn = voss_dsp_max_channels;
++		tx_fmt = virtual_oss_fmt_mask();
+ 		if (tx_be->open(tx_be, voss_dsp_tx_device, voss_dsp_sample_rate,
+ 		    buffer_dsp_max_size, &tx_chn, &tx_fmt) < 0) {
+ 			need_delay = true;
+@@ -407,19 +452,71 @@ virtual_oss_process(void *arg __unused)
+ 			/* Compute next timeout */
+ 			nice_timeout += virtual_oss_timestamp();
+ 
+-			/* Read in samples */
+-			len = rx_be->transfer(rx_be, buffer_dsp, buffer_dsp_rx_size);
+-			if (len < 0 || (len % buffer_dsp_rx_sample_size) != 0) {
+-				need_delay = true;
+-				break;
+-			}
+-			if (len == 0)
+-				continue;
++			/*
++			 * Open the recording device when something records,
++			 * close it when nothing has recorded for -A
++			 * milliseconds.  Only the recording side changes: the
++			 * playback device stays open.
++			 */
++			if (voss_rx_idle_ms >= 0) {
++				uint64_t now;
++				bool wanted;
+ 
+-			/* Convert to 64-bit samples */
+-			format_import(rx_fmt, buffer_dsp, len, buffer_data);
++				atomic_lock();
++				wanted = virtual_oss_rx_wanted();
++				atomic_unlock();
++
++				now = virtual_oss_timestamp();
++				if (wanted)
++					rx_last_wanted = now;
++				if (wanted && !rx_open && now >= rx_next_try) {
++					if (virtual_oss_rx_open(rx_be,
++					    buffer_dsp_half_size, &rx_chn,
++					    &rx_fmt) == 0) {
++						rx_open = true;
++					} else {
++						/* retry later, keep playing */
++						rx_next_try = now + RX_RETRY_NS;
++						rx_chn = voss_dsp_max_channels;
++					}
++				} else if (!wanted && rx_open &&
++				    now - rx_last_wanted >= rx_idle_ns) {
++					rx_be->close(rx_be);
++					rx_open = false;
++					rx_chn = voss_dsp_max_channels;
++				}
++				buffer_dsp_rx_sample_size = rx_chn *
++				    (voss_dsp_bits / 8);
++				buffer_dsp_rx_size = voss_dsp_samples *
++				    buffer_dsp_rx_sample_size;
++			}
++
++			if (rx_open) {
++				/* Read in samples */
++				len = rx_be->transfer(rx_be, buffer_dsp,
++				    buffer_dsp_rx_size);
++				if (len < 0 ||
++				    (len % buffer_dsp_rx_sample_size) != 0) {
++					need_delay = true;
++					break;
++				}
++				if (len == 0)
++					continue;
++			} else {
++				/* Pace the loop like the null backend. */
++				if (voss_has_synchronization == 0)
++					virtual_oss_wait();
++				len = buffer_dsp_rx_size;
++			}
+ 
+ 			samples = len / buffer_dsp_rx_sample_size;
++
++			/* Convert to 64-bit samples */
++			if (rx_open)
++				format_import(rx_fmt, buffer_dsp, len,
++				    buffer_data);
++			else
++				memset(buffer_data, 0, 8 * samples * rx_chn);
+ 			src_chans = voss_mix_channels;
+ 
+ 			/* Compute master input peak values */
+-- 
+2.56.1
+

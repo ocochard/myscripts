@@ -313,7 +313,8 @@ branch `virtual_oss-series` in the worktree `~/freebsd-src-voss` on
 ser6). Patch 0001 adds the first virtual_oss regression tests, with
 each bug below as an expected failure; each fix removes its test's
 expected failure. Every commit of the series builds and passes the
-suite (expected failures 5, 3, 2, 1, 0).
+suite (expected failures 5, 3, 2, 1, 0). Patch 0006 is a feature, not a
+bug fix: its 5 new cases pass with it (17/17).
 
 | # | Bug | Patch | Test case | Status |
 |---|---|---|---|---|
@@ -322,6 +323,7 @@ suite (expected failures 5, 3, 2, 1, 0).
 | 0003 | `write()` accepts 3 times the reported buffer (Problem 4) | [0003](virtual_oss_patches/0003-virtual_oss-8-Do-not-queue-more-than-the-reported-bu.patch) | `nonblock_write_bounded` | ready, not submitted |
 | 0004 | `SNDCTL_AUDIOINFO` ignores `ai.dev` | [0004](virtual_oss_patches/0004-virtual_oss-8-Reject-device-numbers-SNDCTL_SYSINFO-d.patch) | `audioinfo_dev_range` | ready, not submitted |
 | 0005 | Playback filter (`-G`) stops with the data: its last samples are lost or played late | [0005](virtual_oss_patches/0005-virtual_oss-8-Keep-the-playback-filter-running-to-th.patch) | `filter_keeps_samples` | ready, not submitted |
+| 0006 | Microphone recorded all the time (Problem 1): new `-A <ms>` opens the recording device only while something records, design and measurements in [virtual_oss_record_on_demand.md](virtual_oss_record_on_demand.md) | [0006](virtual_oss_patches/0006-virtual_oss-8-Open-the-recording-device-only-while-s.patch) | `record_closed_when_idle`, `record_opens_on_read`, `record_closes_when_idle`, `play_only_no_record`, `record_switch_no_gap` (on `snd_dummy`) | ready, not submitted; real Wine capture not tested |
 
 To apply and test on a FreeBSD main tree (needs `cuse` and `snd_dummy`
 loaded, run as root):
@@ -337,7 +339,7 @@ Not in the series:
 
 | Fix | Where | Status |
 |---|---|---|
-| Permanent microphone recording (Problem 1) | `libexec/rc/rc.d/virtual_oss` defaults, or virtual_oss recording on demand | not written: changing the default removes recording from `/dev/dsp`, recording on demand: design in [virtual_oss_record_on_demand.md](virtual_oss_record_on_demand.md); to decide |
+| Add `-A 2000` to the rc.d default arguments (Problem 1) | `libexec/rc/rc.d/virtual_oss` | not written: after 0006 is accepted, separately, it changes behaviour for every user |
 | Larger default client buffer, larger default `-s` | virtual_oss, rc.d | dropped: 0002 removes the gaps at `-s 8ms` in the model |
 | `SNDCTL_SYSINFO`/`SNDCTL_AUDIOINFO` list the userspace devices sndstat already knows (Problem 3 root cause) | FreeBSD src, `sys/dev/sound/pcm/dsp.c` | not written; device numbering to agree with the sound maintainer first |
 | Optional safety net: wineoss lists the default device when it is not a kernel device | Wine, `dlls/wineoss.drv/oss.c` | commit `e09a9985bb9` in `~/wine`, not submitted; not needed once the kernel lists userspace devices |
@@ -346,5 +348,7 @@ Not in the series:
 
 ## Not done
 
-- Measure the power of the playback-only configuration (only "running"
-  against "stopped" is measured).
+- Measure the wall power of the playback-only configuration: RAPL is
+  measured (5.6 W against 6.2 W with recording, see
+  [virtual_oss_record_on_demand.md](virtual_oss_record_on_demand.md)),
+  the wall is not.
