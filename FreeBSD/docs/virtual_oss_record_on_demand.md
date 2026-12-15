@@ -1,0 +1,200 @@
+# virtual_oss: open the recording device only when a program records
+
+Design proposal for Problem 1 of [virtual_oss.md](virtual_oss.md): with
+the default `-f /dev/dspN`, virtual_oss reads the microphone all the time,
+which costs about 750 hdac interrupts a second on ser6 (937 instead of
+187) whether or not anything records. Status: draft, not implemented.
+
+Source references are to `usr.sbin/virtual_oss/virtual_oss/` and
+`lib/virtual_oss/` in FreeBSD main (6dc19a71f70c), with the patch series
+in [virtual_oss_patches/](virtual_oss_patches/) applied.
+
+## Goal
+
+- Same command line and same `/dev/dsp` as today: programs can still
+  record from it, nothing to change in `rc.conf`.
+- While no program records, the recording device is closed, so the
+  codec does not capture and the interrupt rate is the play-only one.
+- Starting or stopping a recording does not click or drop playback.
+
+## How the mixer is clocked today
+
+`virtual_oss_process()` (virtual_oss.c) is one loop, one block of `-s`
+per turn:
+
+1. `rx_be->transfer()` reads one block from the recording backend.
+2. The block is mixed into the recording clients, every playing client
+   is mixed into the output, the loopback clients get the output.
+3. `tx_be->transfer()` writes the output block, with a jitter check
+   before it: output delay 0 => write the block twice
+   (`voss_jitter_up`), delay of 3 blocks or more => drop it
+   (`voss_jitter_down`).
+
+Step 1 is the clock of the whole server:
+
+| `-R` device | backend | what paces the loop |
+|---|---|---|
+| `/dev/dspN` (or `-f`) | oss `rec` | `poll()` + `read()` on the card: the card's crystal |
+| `/dev/null` | null `rec` | `virtual_oss_wait()`: `usleep()` to the next multiple of the block time on `CLOCK_MONOTONIC` |
+
+With `-f` the input and the output share the card's clock, so the output
+buffer stays level by construction. With `-R /dev/null` the loop runs on
+the system clock and the card consumes on its own crystal; the jitter
+check repeats or drops a block whenever the two drift one block apart.
+
+A recording device can already be changed at run time
+(`virtual_oss_cmd /dev/vdsp.ctl -R /dev/null`), but that sets
+`voss_dsp_rx_refresh`, which leaves the inner loop and closes and
+reopens both devices: playback stops for the reopen, and nothing knows
+when to call it.
+
+## Who needs the input
+
+The demand is computed from state that already exists:
+
+| consumer | test |
+|---|---|
+| client of a `-d` profile that records | `pvc->rx_enabled`, and for a WAV client also `voss_is_recording` (the same test as the mixing code, virtual_oss.c) |
+| HTTP stream (`-H`) | its client has `rx_enabled` set at creation (httpd.c), so it counts as a recording client |
+| input monitor (`-M i`) | `TAILQ_FIRST(&virtual_monitor_input) != NULL` |
+| audio delay locator | `voss_ad_enabled` |
+| input peak meter (`virtual_oss_cmd`, httpd) | not a consumer: reads 0 while the device is closed |
+
+`rx_enabled` is 0 when a client opens the device and set by its first
+`read()`, `poll(POLLIN)` or `SNDCTL_DSP_SETTRIGGER` with
+`PCM_ENABLE_INPUT` (main.c). It is cleared by `SETTRIGGER` without
+input, `SNDCTL_DSP_HALT_INPUT` and close. A program that opens `/dev/dsp`
+read-write only to play never sets it. Loopback clients (`-l`) are not
+consumers: they get the output mix, not the input.
+
+## Proposal
+
+The recording backend gets a third state besides open and closed: the
+loop keeps the oss backend loaded but may hold its file descriptor
+closed. While it is closed the loop takes its block from the null
+`rec` path (silence, paced by `virtual_oss_wait()`), exactly what
+`-R /dev/null` does today.
+
+State machine, evaluated once per loop turn under `atomic_lock()`:
+
+```
+          demand                    first block ready
+ CLOSED ---------> STARTING --------------------------> OPEN
+   ^                  |                                  |
+   |                  | no demand                        | no demand
+   |                  v                                  v
+   +------------- (close) <--------- linger expired --- LINGER
+                                       demand again => OPEN
+```
+
+- **CLOSED**: no recording fd; null clock; zeros fed to the mixing code
+  (recording clients see silence, as they do with `-R /dev/null`).
+- **STARTING**: the device is opened with the same `open()` as today
+  (format, channels, rate, block size), and `read()` is started, but the
+  loop keeps the null clock and only takes a block from the device once
+  `FIONREAD` reports a whole one. This avoids the gap where the first
+  blocking `read()` waits for the codec to fill a block while nothing is
+  written to the output.
+- **OPEN**: as today: the card's `read()` paces the loop.
+- **LINGER**: no consumer left, device still open for a hold time
+  (proposed 2 s) so that programs which probe the input (open, read
+  once, close: Wine at start-up, browsers asking for a microphone) do
+  not make it open and close many times.
+
+Only the recording side changes state: `tx_be` stays open the whole
+time and is never reopened, unlike `voss_dsp_rx_refresh`.
+
+`rx_chn`, `rx_fmt` and `buffer_dsp_rx_size` are per open, so they are
+recomputed on each STARTING. While closed they take the null backend's
+values (`voss_dsp_max_channels` channels); the block is silence, so the
+channel count only changes how `format_remix()` spreads zeros.
+
+### Interface
+
+- New option, for example `-A <ms>` (free letters: `A I K T U V W X Y Z
+  j n q u v y z`): record on demand, with the linger time. Without it,
+  behaviour is unchanged (always open), so nothing changes for existing
+  setups until the rc.d default adds it.
+- `VIRTUAL_OSS_GET_SYSTEM_INFO` (or a new ctl) reports the state, so
+  `virtual_oss_cmd` shows whether the input is open.
+- Patch the rc.d default to add the option once it has been run for a
+  while.
+
+## Alternatives not taken
+
+| alternative | why not |
+|---|---|
+| Change the rc.d default to `-R /dev/null -P /dev/dspN` | removes recording from `/dev/dsp`; every program that records (WebRTC, voice chat) breaks silently |
+| A script calling `virtual_oss_cmd -R` when a program records | a script cannot see `rx_enabled`; the switch reopens the output too |
+| A second instance for recording on another device name | programs open `/dev/dsp` or what the user chose in a mixer; a separate name needs per-program configuration |
+| Pace the loop by the output device in every case (blocking write into a bounded buffer) and read the input without blocking | fixes the drift of the null clock too, but changes the clock of every setup, including `-O`/synchronized profiles and Bluetooth; follow-up, after measuring the drift below |
+
+## Risks to measure before writing the code
+
+1. **Drift of the null clock against the card**, while the input is
+   closed. This is today's `-R /dev/null` setup; it decides whether the
+   CLOSED state needs a playback-paced clock. Measurement below.
+2. **Glitch at the switch.** STARTING keeps writing on the null clock,
+   so the output should see no gap; the jitter counters before and after
+   a start and a stop show it.
+3. **Latency of the first recorded data**: one loop turn to see the
+   demand, the open, then one codec block. Programs that time their
+   first `read()` (Wine's capture start-up) need checking.
+4. **`-O` and synchronized profiles**: the null backend does not wait
+   when `voss_has_synchronization` is set, the synchronized client paces
+   the loop. On demand must keep that path; first version can refuse the
+   option together with `-O`.
+
+### Drift measurement
+
+ser6, 2026-12-15, two extra instances on `hdac1` (`/dev/dsp3`) beside
+the system one, `-S -C 2 -c 2 -r 48000 -b 24 -s 8ms -i 8`, no client.
+`virtual_oss_cmd` prints `Output jitter: down / up`; the first `up` is
+the start of the stream (output buffer empty on the first write).
+Script: [virtual_oss_partial_read/drift.sh](virtual_oss_partial_read/drift.sh).
+
+| time | `-R /dev/null -P /dev/dsp3` (null clock) | `-f /dev/dsp3` (card clock) |
+|---|---|---|
+| 30 s | 0 / 1 | 0 / 1 |
+| 150 s | 0 / 1 | 0 / 1 |
+| 300 s | 0 / 1 | 0 / 1 |
+
+Then, on the `-f` instance, 3 round trips of
+`virtual_oss_cmd /dev/vcard.ctl -R /dev/null` and `-R /dev/dsp3` (5 s
+apart): jitter `0 / 7`, so each of the 6 switches emptied the output
+once.
+
+- No drift repeat or drop in 5 minutes on the null clock: the CLOSED
+  state can use it as is. One machine and 5 minutes only; to repeat
+  on the framework and over an hour before relying on it.
+- The existing run-time switch glitches the output on every switch,
+  as expected from the reopen of both devices: on demand must not
+  reuse `voss_dsp_rx_refresh`, which confirms the STARTING state.
+
+## Tests
+
+kyua cases in `usr.sbin/virtual_oss/tests/virtual_oss_test.c`, with
+`snd_dummy` as the card (no sound hardware needed). Whether the
+recording device is open is visible from the test as the number of
+`/dev/dsp` descriptors virtual_oss holds (`procstat -f` /
+`kinfo_getfile(3)` on its pid).
+
+- `record_closed_when_idle`: start with `-f`, no client => one
+  descriptor (output only).
+- `record_opens_on_read`: a client reads => two descriptors within one
+  linger time, and data arrives.
+- `record_closes_after_linger`: the client closes => back to one
+  descriptor after the linger time.
+- `play_only_client_no_record`: a client opened read-write that only
+  writes => stays at one descriptor.
+- `switch_no_output_gap`: a loopback recorder (as in
+  `whole_blocks_played`) records a tone while a second client starts and
+  stops reading; no gap in the loopback.
+
+## Plan
+
+1. Measure the drift (above) and, with a prototype, the switch glitch
+   and the first-read latency on ser6.
+2. Write the patch on top of the series as 0006, tests first.
+3. Send the series upstream, then propose the rc.d default change
+   separately: it changes behaviour for every user.

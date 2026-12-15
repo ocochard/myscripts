@@ -334,7 +334,7 @@ Not in the series:
 
 | Fix | Where | Status |
 |---|---|---|
-| Permanent microphone recording (Problem 1) | `libexec/rc/rc.d/virtual_oss` defaults, or virtual_oss recording on demand | not written: changing the default removes recording from `/dev/dsp`, recording on demand needs a design; to decide |
+| Permanent microphone recording (Problem 1) | `libexec/rc/rc.d/virtual_oss` defaults, or virtual_oss recording on demand | not written: changing the default removes recording from `/dev/dsp`, recording on demand: design in [virtual_oss_record_on_demand.md](virtual_oss_record_on_demand.md); to decide |
 | Larger default client buffer, larger default `-s` | virtual_oss, rc.d | dropped: 0002 removes the gaps at `-s 8ms` in the model |
 | `SNDCTL_SYSINFO`/`SNDCTL_AUDIOINFO` list the userspace devices sndstat already knows (Problem 3 root cause) | FreeBSD src, `sys/dev/sound/pcm/dsp.c` | not written; device numbering to agree with the sound maintainer first |
 | Optional safety net: wineoss lists the default device when it is not a kernel device | Wine, `dlls/wineoss.drv/oss.c` | commit `e09a9985bb9` in `~/wine`, not submitted; not needed once the kernel lists userspace devices |
