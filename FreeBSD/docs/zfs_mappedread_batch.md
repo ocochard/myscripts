@@ -7,6 +7,19 @@ b5919a353. In the FreeBSD tree the file is
 applies to FreeBSD main ef98d1782f6e and de2a735951d4. Test program and
 guest script: [zfs_mappedread_batch/](zfs_mappedread_batch/).
 
+## What it brings
+
+On FreeBSD, once any page of a ZFS file is in the page cache (the file
+was mapped, or partly sent with `sendfile(2)`), every `read(2)` of that
+file reads the uncached part one 4 KiB page at a time, until the cached
+pages are reclaimed. The patch reads each run of uncached pages in one
+DMU call, as Linux does since fc79b95b5. Such reads go back to the speed
+of a file that was never mapped: 1 MiB reads after touching one page go
+from about 3600 to 5600 MB/s in a bhyve guest and from 7.4 to 12.3 GB/s
+on a Framework Desktop, and llama.cpp MoE expert reads from 8.3 to 12.5
+tokens/s. It changes no result (see [Tested](#tested)), and leaves alone
+what [What it does not fix](#what-it-does-not-fix) lists.
+
 ## Background
 
 **Two caches.** ZFS keeps file data in its own cache, the ARC (Adaptive
