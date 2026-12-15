@@ -1,9 +1,21 @@
-# Bluetooth LE sniffer (nRF52840 dongle) on FreeBSD
+# Bluetooth LE and Zigbee sniffer (nRF52840 dongle) on FreeBSD
 
 How the Nordic nRF52840 USB dongle was turned into a passive Bluetooth LE
-sniffer usable from Wireshark on FreeBSD. The original goal was to observe the
-traffic between an Amazon Echo Dot and a Philips Hue bulb paired directly over
-Bluetooth (no Hue Bridge).
+sniffer, or a Zigbee (IEEE 802.15.4) sniffer, usable from Wireshark on FreeBSD.
+The dongle runs one firmware at a time; switching takes about two minutes
+(see [Zigbee firmware](#zigbee-ieee-802154-firmware)).
+
+The original goal was to observe the traffic between an Amazon Echo and a
+Philips Hue bulb that Alexa controls without a Hue Bridge. Hue "Bluetooth"
+bulbs have both a BLE and a Zigbee radio, so which one carries the commands
+depends on the Echo model:
+
+- An Echo without a Zigbee hub (e.g. Echo Dot) controls the bulb over BLE.
+- An Echo with a built-in Zigbee hub (Echo 4th gen, Echo Plus, Echo Show 10)
+  pairs the bulb over Zigbee. The bulb keeps advertising over BLE, but no BLE
+  connection is ever made, which is what a BLE capture showed here.
+- With a Hue Bridge, Alexa reaches the Bridge over Wi-Fi/cloud and the Bridge
+  talks Zigbee to the bulbs.
 
 ## Hardware
 
@@ -21,11 +33,8 @@ Bluetooth (no Hue Bridge).
   and exposes a CDC-ACM serial port, `/dev/cuaU0` (owner `uucp:dialer`, mode 0660).
 - Bootloader mode is shown by a pulsing red LED. To return to it later (to reflash),
   press the small side button marked RESET (not the big SW1 button on top).
-
-The same stick can sniff Zigbee instead of BLE by flashing a different
-firmware (e.g. Nordic's nRF Sniffer for 802.15.4). Use that if the bulb is
-behind a Hue Bridge: the Bridge talks Zigbee to the bulbs, and Alexa reaches
-the Bridge over Wi-Fi/cloud, so there is no Bluetooth to sniff in that setup.
+  The sniffer firmwares cannot jump to the bootloader on their own, so this
+  button press is needed before every reflash.
 
 ## Firmware: nRF Sniffer for Bluetooth LE 4.1.1
 
@@ -158,12 +167,123 @@ The capture can also run headless:
 
 ```sh
 # tshark -D prints e.g. "5. nrf_sniffer_ble-... (nRF Sniffer for Bluetooth LE)"; use its index
-tshark -i "$(tshark -D | awk '/nRF Sniffer/{sub(/\.$/, "", $1); print $1; exit}')" -w hue.pcapng
+tshark -i "$(tshark -D | awk '/nRF Sniffer for Bluetooth/{sub(/\.$/, "", $1); print $1; exit}')" -w hue.pcapng
 ```
+
+Wireshark's *Device* selection is only reachable from its toolbar, so a headless
+capture sees advertising from everything nearby and never follows a connection.
+[`ble_follow.py`](ble_follow.py) does the selection itself through Nordic's
+SnifferAPI (from the installed extcap directory) and writes a pcap:
+
+```sh
+python3 -W ignore ble_follow.py f5:ff:fa:7d:8a:f4 -t 180 -o hue-bureau.pcap
+# following f5:ff:fa:7d:8a:f4 for 180 s => hue-bureau.pcap
+# 16:01:02 connection started (412 packets so far)   <- only if one happens
+# 1711 packets written
+```
+
+The address is taken as random by default, as for most BLE peripherals; add
+`--public` for a public address. It locks onto the device about 1 s after start.
+
+## Zigbee (IEEE 802.15.4) firmware
+
+Nordic's *nRF Sniffer for 802.15.4* turns the same dongle into a Zigbee/Thread
+sniffer. Firmware and Wireshark plugin come from
+<https://github.com/NordicSemiconductor/nRF-Sniffer-for-802.15.4> (used: commit
+`b692936`, 2026-08-04):
+
+```sh
+mkdir -p ~/ble-sniffer/zb && cd ~/ble-sniffer/zb
+git clone --depth 1 https://github.com/NordicSemiconductor/nRF-Sniffer-for-802.15.4.git src
+sha256 src/nrf802154_sniffer/nrf802154_sniffer_nrf52840dongle.hex
+# 13f957ca685e47b0c87f5088847dc729a8b7d17432327599bf1b61f3d357800a
+```
+
+Like the BLE firmware, it is an application image at 0x1000 with no SoftDevice,
+so it is flashed the same way with the venv from above. Press the side RESET
+button first so the dongle is back in the bootloader:
+
+```sh
+cd ~/ble-sniffer && . venv/bin/activate
+nrfutil pkg generate --hw-version 52 --sd-req 0x00 --application-version 1 \
+  --application zb/src/nrf802154_sniffer/nrf802154_sniffer_nrf52840dongle.hex \
+  zb_sniffer_dongle_dfu.zip
+nrfutil dfu usb-serial -pkg zb_sniffer_dongle_dfu.zip -p /dev/cuaU0
+```
+
+To go back to BLE, press RESET and flash `sniffer_dongle_4.1.1_dfu.zip` again.
+
+The plugin is a single Python script that needs only pyserial:
+
+```sh
+cp ~/ble-sniffer/zb/src/nrf802154_sniffer/nrf802154_sniffer.py ~/.local/lib/wireshark/extcap/
+chmod +x ~/.local/lib/wireshark/extcap/nrf802154_sniffer.py
+```
+
+Both plugins can stay installed; each only lists the dongle when its own
+firmware is running.
+
+### Zigbee usage
+
+1. The sniffer listens on one channel at a time (11 to 26, default 11). In
+   Wireshark (`tshark -D` lists it as `/dev/cuaU0 (nRF Sniffer for 802.15.4)`),
+   set it in the interface options (gear icon). The coordinator picks the
+   channel, so scan them. Every Zigbee router broadcasts a Link Status about
+   every 15 s, so capture at least 30 s per channel; 8 s can miss a network.
+   The plugin can also be run directly, without Wireshark:
+
+   ```sh
+   X=~/.local/lib/wireshark/extcap/nrf802154_sniffer.py
+   for ch in $(seq 11 26); do
+     timeout -s INT 30 $X --capture --extcap-interface /dev/cuaU0 \
+       --fifo ch$ch.pcap --channel $ch >/dev/null 2>&1
+     echo "ch$ch: $(capinfos -c -M ch$ch.pcap | awk '/packets/{print $NF}') frames"
+   done
+   tshark -r ch25.pcap -T fields -e wpan.dst_pan -e wpan.src16 -e zbee_nwk.src64 | sort | uniq -c
+   ```
+2. Toggle the light from Alexa during the capture: the commands are ZCL
+   *On/Off* and *Level Control* cluster frames to the bulb's short address.
+3. **Decryption:** Zigbee frames are encrypted with the network key. When a
+   device joins, the coordinator sends it the network key encrypted with the
+   trust center link key, which for most Zigbee 3.0 devices is the public
+   default `ZigBeeAlliance09`
+   (`5A:69:67:42:65:65:41:6C:6C:69:61:6E:63:65:30:39`). Add it under
+   *Preferences > Protocols > ZigBee > Pre-configured Keys*, then capture a
+   join: reset the bulb and add it again from the Alexa app. Wireshark then
+   shows the network key in the *Transport Key* frame. Add that key too, and
+   all later captures decrypt as long as the coordinator doesn't rotate it.
+   If the coordinator uses install codes instead of the default key, the join
+   can't be decrypted this way.
+
+Re-pairing removes the bulb from Alexa until it's discovered again, so
+routines and groups that use it may need fixing afterwards.
+
+### Result in this setup (2026-12-15)
+
+A 30 s scan of every channel found a single Zigbee device: an orphan router
+(short address `0x0002`, Silicon Labs EUI-64) on channel 25, PAN `0x7a26`,
+with no coordinator. A 2-minute capture on channel 25 while Alexa toggled the
+bulb 4 times showed no command traffic. So this Echo runs no Zigbee network,
+and the Hue bulb is controlled over BLE.
+
+The earlier BLE capture missed the commands too, even though the bulb kept
+advertising. The likely reason is that the Echo keeps a permanent BLE
+connection to the bulb, opened before the capture started; the sniffer can't
+join an existing connection. To catch it, follow the bulb with `ble_follow.py`
+and cut the bulb's power for about 10 s, so the Echo has to reconnect.
+
+That worked: about 30 s after power returned, `40:00:00:96:ab:65` (a
+resolvable private address, the Echo) sent CONNECT_IND to the bulb (interval
+37.5 ms), and the bulb stopped advertising. The link was encrypted within
+0.1 s (LL_ENC_REQ / LL_START_ENC_REQ) with no SMP pairing, so it reuses a
+long-term key from the original bonding. Only packet timing and sizes are
+visible; reading the commands needs that key, which can only be obtained by
+capturing a new pairing (remove the bulb from Alexa, reset it and add it again
+while following it) and only if the pairing is LE Legacy (`crackle`).
 
 ## Limitations
 
-- **Encryption:** if the link is encrypted, only packet headers and timing are
+- **BLE encryption:** if the link is encrypted, only packet headers and timing are
   readable. With LE Legacy pairing, the keys can be recovered if the pairing
   exchange itself is captured (re-pair the bulb in the Alexa app while
   capturing, then run `crackle`), or entered in Wireshark
@@ -180,5 +300,7 @@ tshark -i "$(tshark -D | awk '/nRF Sniffer/{sub(/\.$/, "", $1); print $1; exit}'
 | `~/ble-sniffer/dl/nrf_sniffer.zip` | Nordic package as downloaded |
 | `~/ble-sniffer/pkg/` | extracted package (hex, extcap, doc) |
 | `~/ble-sniffer/venv/` | patched pc-nrfutil 6.1.7 venv, reusable for reflashing |
-| `~/ble-sniffer/sniffer_dongle_4.1.1_dfu.zip` | DFU package that was flashed |
-| `~/.local/lib/wireshark/extcap/` | installed Wireshark plugin |
+| `~/ble-sniffer/sniffer_dongle_4.1.1_dfu.zip` | BLE sniffer DFU package |
+| `~/ble-sniffer/zb/src/` | clone of Nordic's 802.15.4 sniffer repository |
+| `~/ble-sniffer/zb_sniffer_dongle_dfu.zip` | Zigbee sniffer DFU package |
+| `~/.local/lib/wireshark/extcap/` | installed Wireshark plugins (BLE and 802.15.4) |
