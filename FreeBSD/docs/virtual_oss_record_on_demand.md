@@ -326,6 +326,28 @@ xruns, so the counter sees underruns. Scripts:
 
 Not measured yet: real Wine capture (the `wine` mode is a model).
 
+### Code review
+
+A review of the first version of 0006 found 3 important issues and 7
+nits; 0006 now includes the fixes (17/17 tests, 3 runs; real card cycles
+as above).
+
+| finding | verdict | change |
+|---|---|---|
+| sndio handle closed twice: the outer loop closed the recording backend again after the idle close, and `sndio_close()` keeps the freed handle | confirmed (stock virtual_oss has it too, on a rare path) | close the recording backend only when it is open |
+| Drift of the system clock against the card while closed | plausible, 5 min showed nothing; 1 h run pending | none yet |
+| The open runs in the mixing loop: Bluetooth and sndio opens are slow, and `sndio_open()` calls `errx(1)` on a setup error | confirmed by reading | `-A` applies to OSS and `/dev/null` recording devices only; Bluetooth and sndio stay open |
+| A client counts as recording from its first read or input poll until it closes | as designed | documented in the man page |
+| The HTTP server keeps the device open | true | documented |
+| A muted input monitor keeps the device open | true | none: a configuration choice |
+| Failed open warns every 2 s | true | retry delay doubles up to 64 s |
+| `-A` parsed with `atoi()` | true | `strtonum()`, 0 to 3600000 ms |
+| `record_switch_no_gap` could pass without any switch | true | asserts the device opened during the read and closed after |
+| Retry delay kept after a device change | true | reset when the outer loop restarts |
+
+The sndio and Bluetooth backends are ports, not installed on ser6: those
+two fixes are from reading the code.
+
 ## Plan
 
 1. Done: drift, prototype, switch glitch.
