@@ -168,8 +168,12 @@ apart): jitter `0 / 7`, so each of the 6 switches emptied the output
 once.
 
 - No drift repeat or drop in 5 minutes on the null clock: the CLOSED
-  state can use it as is. One machine and 5 minutes only; to repeat
-  on the framework and over an hour before relying on it.
+  state can use it as is.
+- 1 hour, `-A 2000 -f /dev/dsp3`, no recorder (device closed the whole
+  time), read every 5 min: output jitter `0 / 1` and 0 playback xruns
+  at every read. Script:
+  [virtual_oss_partial_read/drift1h.sh](virtual_oss_partial_read/drift1h.sh).
+  One machine only: the framework is not measured.
 - The existing run-time switch glitches the output on every switch,
   as expected from the reopen of both devices: on demand must not
   reuse `voss_dsp_rx_refresh`, which confirms the STARTING state.
@@ -335,7 +339,7 @@ as above).
 | finding | verdict | change |
 |---|---|---|
 | sndio handle closed twice: the outer loop closed the recording backend again after the idle close, and `sndio_close()` keeps the freed handle | confirmed (stock virtual_oss has it too, on a rare path) | close the recording backend only when it is open |
-| Drift of the system clock against the card while closed | plausible, 5 min showed nothing; 1 h run pending | none yet |
+| Drift of the system clock against the card while closed | not seen: 1 h with the device closed, jitter `0 / 1`, 0 xruns (below) | none |
 | The open runs in the mixing loop: Bluetooth and sndio opens are slow, and `sndio_open()` calls `errx(1)` on a setup error | confirmed by reading | `-A` applies to OSS and `/dev/null` recording devices only; Bluetooth and sndio stay open |
 | A client counts as recording from its first read or input poll until it closes | as designed | documented in the man page |
 | The HTTP server keeps the device open | true | documented |
