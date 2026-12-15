@@ -85,7 +85,8 @@ with all pages resident; every 7th page dirtied under `MADV_RANDOM`, so
 only those pages are resident; one page per MiB dirtied under
 `MADV_RANDOM`. `mincore()` checks that each layout is reached and that the
 dirtied pages stay modified during the reads. In the guest: no mismatch
-in 90 checks on both kernels, 3 boots each. A mutant kernel whose loop
+in 90 checks on both kernels, 3 boots each; on bare metal, the same
+with stock and patched `zfs.ko`, 3 runs each. A mutant kernel whose loop
 ignores resident pages fails the two sparse layouts (850410 and 22832 bad
 bytes) and passes the dense one.
 

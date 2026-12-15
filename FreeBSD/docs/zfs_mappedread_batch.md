@@ -207,7 +207,7 @@ tested 6a6dd40f1).
 | same guest, mutant kernel whose loop ignores resident pages (`while (bytes < len)`) | dense: 0 bad bytes; sparse: 850410; permib: 22832. The sparse and permib layouts catch a batch that reads over a dirty page; dense alone does not |
 | Framework Desktop, stock vs patched zfs.ko (same kernel, de2a735951d4), single-state mode, 3 runs each | page0: 7035-7829 -> 12113-12583 MB/s; nomap 12234-14097 vs 12420-13352 |
 | same, `perf` mode, 3-4 runs each | page0: 6651-8334 -> 11507-12651 MB/s |
-| same, `verify` before the sparse and permib layouts existed | 0 bad bytes, but that layout leaves every page resident, so it does not run the new loop |
+| same, `verify` (dense, sparse and permib layouts, each reached), 3 runs each | 0 bad bytes in 90 checks on both zfs.ko |
 | same, llama.cpp b13331 + FreeBSD direct I/O patch, Qwen4 Q8_0 experts (32 GiB, larger than the 8 GiB ARC) read with `pread()` through the MoE cache, fresh copy of the model | 8.27 / 8.28 -> 12.50 / 12.55 tokens/s (runs 2 and 3); through mmap 7.13 -> 7.35; output identical (md5) |
 | ZFS Test Suite `mmap` group (`zfs-tests.sh -T mmap`: setup, mmap_mixed, mmap_read_001_pos, mmap_seek_001_pos, mmap_write_001_pos, mmap_ftruncate, mmap_read_truncate, mmap_eof_extend, mmap_cached_rollback, mmap_cached_receive, cleanup), bhyve guest, OpenZFS userland and ZTS built at 17d376863 (the commit the kernel's zfs-kmod reports) | 11/11 PASS on both kernels, 1 min 48 s each |
 | rest of the ZFS Test Suite | not run |
