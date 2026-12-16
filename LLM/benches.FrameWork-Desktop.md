@@ -618,6 +618,23 @@ done
 Revert to `balanced` when done: 70 W sustained on a laptop spins fans up and
 kills battery. TG is unaffected (memory-bound).
 
+## The mmproj (`VISION=1`) non-cost
+
+A/B on `framework2` (2026-12-15, b13331, Qwen4-35B-A3B Q8_0 + MTP N=2,
+ctx 262144, `bench_model.py -t 256 -r 2`, `llmsrv.sh` with `VISION=0|1`):
+
+| VISION | prompt | TTFT ms | PP t/s | Total TPS | GTT loaded |
+|---|---|---|---|---|---|
+| 0 | 4k  | 3800  | 1057 | 55.9 | 44.29 GiB |
+| 1 | 4k  | 3799  | 1057 | 56.2 | 45.10 GiB |
+| 0 | 32k | 33238 | 991  | 52.3 | |
+| 1 | 32k | 33195 | 992  | 52.2 | |
+
+Text-only speed is identical within noise. MTP acceptance is bit-identical:
+372/558 drafts accepted (pos0 249, pos1 123) in both runs. The only cost is
++0.81 GiB GTT for the projector. Hence `vision_default=1` for qwen4.
+`flashnext` stays at 0: its mmproj is untested.
+
 ## The `--no-host` non-finding
 
 A direct A/B on `frwk-linux` (2026-07-10, 3 reps each, a dense 27B and a MoE

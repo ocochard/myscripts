@@ -14,6 +14,7 @@
 #   ./llmsrv.sh                  # default: qwen4 (MoE Q8_0 + Q8 MTP head)
 #   MODEL=flashnext ./llmsrv.sh  # Qwen3.8-Flash-Next UD 3.1 IQ3_XXS + Q8 MTP head
 #   SPEC=0 ./llmsrv.sh           # spec-off (no MTP head)
+#   VISION=0 ./llmsrv.sh         # text-only (default: on for qwen4)
 #   HOST=0.0.0.0 ./llmsrv.sh     # listen on all interfaces (default: 127.0.0.1)
 #   CTX=65536 ./llmsrv.sh        # smaller KV reservation (default: 262144)
 #   JINJA=0 ./llmsrv.sh          # disable embedded jinja template (default is on)
@@ -37,6 +38,10 @@ Environment variables:
                 Do not substitute a bigger quant: IQ4_XS (93.7 GB) cannot
                 load the draft head at the default GTT aperture.
   SPEC=0        Spec-off: no MTP head (default: 1).
+  VISION=0|1    Load the vision projector (mmproj) so clients can send
+                images. Default: 1 for qwen4, 0 for flashnext (its GTT
+                headroom is already spent on the draft head). Falls back
+                to text-only with a warning when the mmproj is not cached.
   HOST=addr     Listen address (default: 127.0.0.1)
   PORT=port     Listen port (default: 8080)
   CTX=N         --ctx-size (default: 262144). Native context: 1048576
@@ -71,6 +76,7 @@ HOST=${HOST:-127.0.0.1}
 PORT=${PORT:-8080}
 CTX=${CTX:-262144}
 SPEC=${SPEC:-1}
+VISION=${VISION:-}
 JINJA=${JINJA:-1}
 DRY=${DRY:-0}
 DRY_MULT=${DRY_MULT:-0.8}
@@ -125,6 +131,8 @@ case "${MODEL}" in
     hf_file="Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf"
     hf_draft="mtp-Qwen4-35B-A3B-Q8_0.gguf"
     hf_dir="${HF_HUB}/models--ggml-org--Qwen4-35B-A3B-GGUF"
+    hf_mmproj="mmproj-Qwen4-35B-A3B-Q8_0.gguf"
+    vision_default=1
     alias="Qwen4-35B-A3B-Q8_0"
     ;;
   flashnext)
@@ -149,6 +157,10 @@ case "${MODEL}" in
     hf_file="UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf"
     hf_draft="MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf"
     hf_dir="${HF_HUB}/models--unsloth--Qwen3.8-Flash-Next-GGUF"
+    # Off by default: untested next to the draft head, which already sits at
+    # the GTT aperture limit (trap 2 above).
+    hf_mmproj="mmproj-F16.gguf"
+    vision_default=0
     alias="Qwen3.8-Flash-Next-UD-IQ3_XXS-v3.1"
     ;;
   *)
@@ -181,6 +193,21 @@ else
   model_src="-hf ${hf_repo} -hff ${hf_file}"
 fi
 
+# Vision. --model never loads a projector on its own; -hf auto-loads one for
+# these VL-derived weights unless told --no-mmproj.
+VISION=${VISION:-${vision_default}}
+mmproj_flag="--no-mmproj"
+if [ "${VISION}" = "1" ]; then
+  mmproj=$(hf_resolve "${hf_dir}" "${hf_mmproj}")
+  if [ -n "${mmproj}" ]; then
+    mmproj_flag="--mmproj ${mmproj}"
+  elif [ -z "${model}" ]; then
+    mmproj_flag=""
+  else
+    echo "warning: ${hf_mmproj} not cached under ${hf_dir}; starting text-only" >&2
+  fi
+fi
+
 # Sampling preset: Qwen thinking mode, at temp 0.6 (the model cards suggest
 # 1.0; 0.6 is what every number in benches.FrameWork-Desktop.md used).
 extra='--temperature 0.6 --top-p 0.95 --top-k 20 --min-p 0.0'
@@ -210,7 +237,7 @@ cd "${LLAMA_DIR}"
 
 exec build/bin/llama-server \
   ${model_src} \
-  --no-mmproj \
+  ${mmproj_flag} \
   --alias "${alias}" \
   --device "${device}" \
   --metrics \
