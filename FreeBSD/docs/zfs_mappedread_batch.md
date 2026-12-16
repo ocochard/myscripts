@@ -1,8 +1,8 @@
 # ZFS on FreeBSD: batch the DMU reads in mappedread()
 
 Patch: [zfs_mappedread_batch.patch](zfs_mappedread_batch.patch), OpenZFS
-commit 55fa86bfd on branch `freebsd-mappedread-batch`, against OpenZFS master
-b5919a353. In the FreeBSD tree the file is
+commit 4d1c8426e on branch `freebsd-mappedread-batch`, against OpenZFS master
+b88e2360a. In the FreeBSD tree the file is
 `sys/contrib/openzfs/module/os/freebsd/zfs/zfs_vnops_os.c`; the same diff
 applies to FreeBSD main ef98d1782f6e and de2a735951d4. Test program and
 guest script: [zfs_mappedread_batch/](zfs_mappedread_batch/).
@@ -208,7 +208,7 @@ writer of the range (`zfs_write()`, `zfs_putpages()`, `zfs_trunc()`,
 `zfs_free_range()`, clone), and how a dirty page could leave the object
 while the reader lock is held. It also confirmed `vm_page_lookup_unlocked()`
 is exported and present on stable/14. Its one taken suggestion added
-truncation to the comment (commit 55fa86bfd, comment-only change from the
+truncation to the comment (commit 4d1c8426e, comment-only change from the
 tested 6a6dd40f1).
 
 ## Tested
