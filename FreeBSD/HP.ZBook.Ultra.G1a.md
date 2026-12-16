@@ -13,7 +13,7 @@ Linux comparison: Ubuntu with Linux 7.0.0-43 on the same laptop, same day (`lspc
 
 | Function | Device | FreeBSD driver |
 |---|---|---|
-| GPU, display, Vulkan, video decode/encode | 1002:1586 Radeon 8060S | `amdgpu` from the official `graphics/drm-latest-kmod` package + `gpu-firmware-amd-kmod`, Mesa (see [GPU features](#gpu-features)) |
+| GPU, display, Vulkan, video decode/encode | 1002:1586 Radeon 8060S | `amdgpu` from `graphics/drm-latest-kmod` + `gpu-firmware-amd-kmod`, Mesa; drm 6.14 needs a one-line port patch (see [GPU features](#gpu-features)) |
 | HDMI/DP audio | 1002:1640 | `hdac0`, 4 `pcm` outputs |
 | Headphone jack | 1022:15e3 + Realtek ALC245 codec | `hdac1`, `pcm5` (headphones) |
 | Built-in microphones | 2 digital microphones on the Audio Coprocessor (1022:15e2) | `snd_acp`, in main since 2026-12-10 ([#124](https://ron-dev.freebsd.org/FreeBSD/src/pulls/124)), `pcm6` record (see below) |
@@ -41,11 +41,60 @@ without it, `pcib7` attaches the xHCI at 197:0:0 and the boot does not hang (202
 
 ## GPU features
 
-The official `graphics/drm-latest-kmod` package works on this GPU with
-FreeBSD main of November 2026 (tested 2026-11-24 with
-`drm-latest-kmod-6.12.85.1600031` on kernel 0d71515aee38, and on a
-Framework Desktop): amdgpu loads, Display Core initialises on DCN 3.5.1,
-and the console switches to drmfb. No port patch is needed.
+The official `graphics/drm-latest-kmod` package (drm 6.14,
+`drm-latest-kmod-6.14.1600033_1`) does not initialise this GPU: the
+security processor (PSP) never answers the load of the ISP (camera)
+firmware, and loading amdgpu hangs the laptop (on a Framework Desktop,
+the cleanup of the failure panics in `ttm_resource_move_to_lru_tail()`):
+
+```
+drmn0: failed to load ucode ISP(0x46) drmn0: psp gfx command LOAD_IP_FW(0x6) failed and response status is (0x0)
+drmn0: PSP firmware loading failed
+[drm ERROR :amdgpu_device_fw_loading] hw_init of IP block <psp> failed -22
+```
+
+Cause: drm-kmod 6.14 lacks Linux 3ee1c72606bd ("drm/amdgpu: Adjust
+usleep_range in fence wait", Linux 7.0), which raises the poll interval
+of the PSP fence wait in `psp_cmd_submit_buf()` from 10 to 60 us, so
+that the 20000 polls last long enough for the PSP to answer.
+drm-kmod's 6.12-lts branch has the fix as a stable backport (339ace2c72,
+first in drm_v6.12.85), found by bisecting that branch on a Framework
+Desktop. drm-kmod master only takes whole Linux releases
+([drm-kmod #541](https://github.com/freebsd/drm-kmod/pull/541) was
+closed for that reason), so master gets the fix with its Linux 7.0
+update; the Linux 6.15 update (drm-kmod #522) does not have it.
+
+Until then, use one of these (tested 2026-12-13 on kernel de2a735951d4):
+
+- Patch the port (tested on this laptop and on a Framework Desktop):
+  add the file below as
+  `graphics/drm-latest-kmod/files/patch-drivers_gpu_drm_amd_amdgpu_amdgpu__psp.c`
+  and bump `PORTREVISION`. amdgpu then initialises with the ISP block
+  on, and RADV works.
+- Use `graphics/drm-612-kmod` (6.12.110) instead (tested on a Framework
+  Desktop).
+- Switch the ISP block (number 12) off before loading amdgpu (tested on
+  a Framework Desktop): `kenv compat.linuxkpi.amdgpu_ip_block_mask=0xfff`,
+  or `0x7ff` (untested) with the VPE workaround of the [IOMMU](#iommu-002) section.
+  The camera then cannot work.
+
+```
+--- drivers/gpu/drm/amd/amdgpu/amdgpu_psp.c.orig
++++ drivers/gpu/drm/amd/amdgpu/amdgpu_psp.c
+@@ -703,7 +703,7 @@ psp_cmd_submit_buf(struct psp_context *psp,
+ 		ras_intr = amdgpu_ras_intr_triggered();
+ 		if (ras_intr)
+ 			break;
+-		usleep_range(10, 100);
++		usleep_range(60, 100);
+ 		amdgpu_device_invalidate_hdp(psp->adev, NULL);
+ 	}
+ 
+```
+
+The 6.12 package (`drm-latest-kmod-6.12.85.1600031`, tested 2026-11-24
+on kernel 0d71515aee38) loaded without a patch: Display Core initialises
+on DCN 3.5.1, and the console switches to drmfb.
 Older kernels panicked when amdgpu loaded (`panic: Unregistered use of
 FPU in kernel`, in `dml2_init_socbb_params` <- `dml2_init` <-
 `dml2_create` <- `dc_state_create`). drm-kmod's 6.12-lts branch carries
