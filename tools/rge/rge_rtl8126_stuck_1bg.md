@@ -9,8 +9,8 @@ Framework Desktop that runs Ubuntu.
 The onboard RTL8126A of framework (XID `0x64a`) links only at 1000baseT.
 Forcing `2500Base-T` gives permanent `no carrier`.
 
-The chip is faulty. No driver can fix it. Proof, all on the same cable and
-switch port:
+This unit is faulty (chip or its board path). No driver can fix it. Proof,
+all on the same cable and switch port:
 
 | Test | Result |
 |---|---|
@@ -46,7 +46,7 @@ from Linux `r8169`: `xid = (RTL_R32(tp, TxConfig) >> 20) & 0xfcf`. FreeBSD
 | Linux firmware | `rtl8126a-3.fw` (`rtl8126a-3_0.0.5 08/30/24`) | `rtl8126a-2.fw` (`rtl8126a-2_0.0.2 02/01/24`) |
 | FreeBSD PHY RAM code version | `0x0060` | `0x0033` |
 | PCI ID, revision, subsystem | `10ec:8126` rev `01`, `f111:000a` | identical |
-| 2.5G link | fails under all drivers | works under Linux |
+| 2.5G link | fails under all drivers on framework's unit | works under Linux |
 
 Read the XID:
 
@@ -59,6 +59,12 @@ grep 'chip rev' /var/run/dmesg.boot
 sudo dmesg | grep XID
 #   r8169 0000:bf:00.0 eth0: RTL8126A, 9c:bf:0d:00:e1:3b, XID 649, IRQ 69
 ```
+
+The stepping itself is not broken: a third party reports another `0x64a`
+negotiating 2.5G and 5G under OpenBSD `rge` (unverified: no dmesg or media
+line seen). OpenBSD `rge` is the origin of FreeBSD `rge`, so the `MAC_R26_2`
+path works on healthy silicon. Open question: chip vs board (magnetics, PCB,
+UEFI state); framework2 cannot answer it, being a different stepping.
 
 Linux supports `0x64a` only from about 6.11 (upstream `69cb89981c7a`, "r8169:
 add support for RTL8126A rev.b"). An older kernel proves nothing on this chip.

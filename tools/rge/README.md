@@ -2,7 +2,8 @@
 
 Tooling used to investigate why FreeBSD `rge(4)` links an onboard RTL8126A only
 at 1000baseT. Linux `r8169` trains 2.5G on a different stepping (XID `0x649`),
-not on the failing chip (XID `0x64a`). Result: the `0x64a` chip is faulty. It
+not on the failing chip (XID `0x64a`). Result: framework's `0x64a` unit is faulty, not
+the stepping (another `0x64a` reportedly does 2.5G/5G on OpenBSD). It
 also fails 2.5G under vendor `if_re` and Linux 7.0, on a cable and port proven
 good at 2.5G. Full writeup: `rge_rtl8126_stuck_1bg.md`.
 
