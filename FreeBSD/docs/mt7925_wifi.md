@@ -181,6 +181,9 @@ The chain:
 
 1. mt7925 declares a 32-bit DMA mask.
 2. The skb data comes from `__kmalloc()`, which can return memory above 4 GB.
+   RX buffers do not have this problem: they come from the page pool with
+   `GFP_DMA32` (`mt76_get_page_pool_buf()`). Firmware chunks and other MCU
+   messages come from plain `alloc_skb()` (`mt76_mcu_msg_alloc()`).
 3. The bus_dma layer must then copy the buffer through bounce pages below 4 GB.
 4. A 4096-byte buffer at offset 0x40 spans two pages, so it bounces into two
    separate pages: two DMA segments.
@@ -761,7 +764,13 @@ mt7925 and mt7921 packages each install `<flavour>.conf` (`mem_limit=1`)
 and `mt76-<flavour>.conf` (`hw_crypto=1` and the 11n/11ac enables). portlint reports the same structural errors as
 the unmodified port (child Makefile of a shared `Makefile.inc`) plus a
 false "new ports should not set PORTREVISION". Submitted as
-[PR 300731](https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=300731).
+[PR 300731](https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=300731)
+(current patch: attachment 279329, the same file). bz@ (assignee) asked
+whether the page pool's `GFP_DMA32` makes `mem_limit` unneeded, whether
+`lkpi_pci_nseg1_fail` counts failures, and how the idr panic is avoided.
+Answered on 2026-12-20: the page pool only covers RX, the firmware download
+fails with 20 `nseg1` failures without the tunable (see blocker 3), and the
+idr fix is the first commit of #125. Waiting for his maintainer feedback.
 
 Tested on the laptop: with the new package installed and the series kernel
 booted by a plain `nextboot -k` (no `-e`), `kenv` shows both tunables from
