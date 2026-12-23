@@ -1,4 +1,4 @@
-From eb3bffacdf2870b637f1383fe8a60827632213ef Mon Sep 17 00:00:00 2001
+From 5ade961352ceccdbd3196b51e22f13a8415482ab Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Thu, 12 Nov 2026 22:51:24 +0000
 Subject: [PATCH 1/4] amdsmu: Add Strix Halo support
@@ -37,5 +37,5 @@ index 503472215a8f..7903afbaff8d 100644
  #define SMU_INDEX_ADDRESS	0xB8
  #define SMU_INDEX_DATA		0xBC
 -- 
-2.56.0
+2.56.1
 

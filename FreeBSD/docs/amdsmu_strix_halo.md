@@ -3,18 +3,18 @@
 Status, analysis and patch for suspend-to-idle on the AMD Ryzen AI Max+ PRO
 395 (Strix Halo, family 1Ah model 70h) on FreeBSD 16.0-CURRENT.
 Hardware context: [HP.ZBook.Ultra.G1a.md](../HP.ZBook.Ultra.G1a.md#suspend).
-Patches, in commit order. Rows 1-6 are on main 83c8ec72ac6a, row 7 on main
-cf58c8667cfd. Branches:
+Patches, in commit order. Rows 1-2c are on main d34baf1b5ca0, rows 3-6 on
+main 83c8ec72ac6a, row 7 on main cf58c8667cfd. Branches:
 [olivier-amdsmu-strixhalo](https://github.com/ocochard/freebsd-src/compare/main...olivier-amdsmu-strixhalo) (1, 2, 2b, 2c),
 [olivier-s2idle-wake](https://github.com/ocochard/freebsd-src/compare/main...olivier-s2idle-wake) (3-5),
 [olivier-pci-d3hot](https://github.com/ocochard/freebsd-src/compare/main...olivier-pci-d3hot) (7).
 
 | # | Commit | Patch | Files | Status | Depends on |
 |---|---|---|---|---|---|
-| 1 | amdsmu: Add Strix Halo support | [0001](amdsmu/0001-amdsmu-Add-Strix-Halo-support.patch) [eb3bffacdf28](https://github.com/ocochard/freebsd-src/commit/eb3bffacdf28) | `amdsmu.h`, `amdsmu_reg.h` | done, tested: attaches, SMU 100.7.0, same 19 IP blocks as Linux; ready to send | nothing |
-| 2 | amdsmu: Diagnose S0i3 blockers on Strix Halo | [0002](amdsmu/0002-amdsmu-Diagnose-S0i3-blockers-on-Strix-Halo.patch) [fd35f91cc43e](https://github.com/ocochard/freebsd-src/commit/fd35f91cc43e) | `amdsmu.c` | done, tested: blocker report after resume, USB4_1 garbage filtered | 1 |
-| 2b | amdsmu: Only report IP blocks the SMU tracks (GFX was a false blocker) | [0003](amdsmu/0003-amdsmu-Only-report-IP-blocks-the-SMU-tracks.patch) [1bc9633f8370](https://github.com/ocochard/freebsd-src/commit/1bc9633f8370) | `amdsmu.c` | done, tested: GFX `active: 0` on Strix Halo, as in Linux `0x1ff9dd9`; affects every model | 2 |
-| 2c | amdsmu: Restart the SMU log before each suspend (per-suspend metrics, as Linux) | [0004](amdsmu/0004-amdsmu-Restart-the-SMU-log-before-each-suspend.patch) [20cb2e99be81](https://github.com/ocochard/freebsd-src/commit/20cb2e99be81) | `amdsmu.c` | done, tested: JPEG_1 time matches the sleep instead of the sum of all sleeps | 2b |
+| 1 | amdsmu: Add Strix Halo support | [0001](amdsmu/0001-amdsmu-Add-Strix-Halo-support.patch) [5ade961352ce](https://github.com/ocochard/freebsd-src/commit/5ade961352ce) | `amdsmu.h`, `amdsmu_reg.h` | done, tested: attaches, SMU 100.7.0, same 19 IP blocks as Linux | nothing |
+| 2 | amdsmu: Restart the SMU log before each suspend (per-suspend metrics, as Linux) | [0002](amdsmu/0002-amdsmu-Restart-the-SMU-log-before-each-suspend.patch) [8ab188f2d88e](https://github.com/ocochard/freebsd-src/commit/8ab188f2d88e) | `amdsmu.c` | done, tested: per-block times cover only the last sleep; totals and `hint_count` survive the reset (two sleeps: `total_time_in_sw_drips` 68183736 + 89224309 = 157408045 us, `hint_count` 2) | 1 |
+| 2b | amdsmu: Diagnose S0i3 blockers on Strix Halo | [0003](amdsmu/0003-amdsmu-Diagnose-S0i3-blockers-on-Strix-Halo.patch) [715178f346e9](https://github.com/ocochard/freebsd-src/commit/715178f346e9) | `amdsmu.c`, `amdsmu.h` | done, tested: blocker report after resume; USB4_1 is an ignored row in `amdsmu_diagnostics` (matched by name, so on every model) | 2 |
+| 2c | amdsmu: Only report IP blocks the SMU tracks (GFX was a false blocker) | [0004](amdsmu/0004-amdsmu-Only-report-IP-blocks-the-SMU-tracks.patch) [5472f4c3987b](https://github.com/ocochard/freebsd-src/commit/5472f4c3987b) | `amdsmu.c` | done, tested: GFX `active: 0` on Strix Halo, as in Linux `0x1ff9dd9`; affects every model; also hides the CPU hint on Strix Halo (CPU untracked) | 2b |
 | 3 | acpi: let drivers add wake interrupts for suspend-to-idle | [0001](amdsmu/s2idle/0001-acpi-let-drivers-add-wake-interrupts-for-suspend-to-.patch) [bcebee137c71](https://github.com/ocochard/freebsd-src/commit/bcebee137c71) | `acpi.c`, `acpivar.h` | done, tested: `do_idle()` unmasks the registered IRQ | nothing |
 | 4 | amdgpio: arm the _AEI wake pins for suspend-to-idle | [0002](amdsmu/s2idle/0002-amdgpio-arm-the-_AEI-wake-pins-for-suspend-to-idle.patch) [3b8b97303b3d](https://github.com/ocochard/freebsd-src/commit/3b8b97303b3d) | `amdgpio.c`, `amdgpio.h` | done, tested: pins armed and restored; power button (pin 54) still does not wake | 3 |
 | 5 | acpi_cpu: use the deepest Cx state during suspend-to-idle | [0003](amdsmu/s2idle/0003-acpi_cpu-use-the-deepest-Cx-state-during-suspend-to-.patch) [a413caa2444c](https://github.com/ocochard/freebsd-src/commit/a413caa2444c) | `acpi_cpu.c` | done, tested: key wakes, clean resume with the default `cx_lowest` C1 | nothing |
@@ -282,12 +282,13 @@ rather than C3; Linux enters the deepest state explicitly.
 
 ## amdsmu diagnostics for Strix Halo
 
-Second commit on `olivier-amdsmu-strixhalo`, `amdsmu: Diagnose S0i3
+Third commit on `olivier-amdsmu-strixhalo`, `amdsmu: Diagnose S0i3
 blockers on Strix Halo`: adds 1022:1507 to the switch in
-`amdsmu_resume_check()` that enables the blocker report, and skips blocks
-reported active for longer than the sleep (a real blocker equals the sleep
-time exactly; `USB4_1` always reads about 4.6e18 us here, on Linux too).
-After the next resume:
+`amdsmu_resume_check()` that enables the blocker report, and adds `USB4_1`
+as an ignored row in `amdsmu_diagnostics`. Its value is garbage far above
+the sleep length, on Linux too: about 4.6e18 us in most sleeps,
+30064771073 (7 << 32 | 1) in one. A real blocker equals the sleep time
+exactly. After the next resume:
 
 ```
 amdsmu0: failed to enter S0i3 during last suspend; battery drain will be excessive
@@ -609,7 +610,7 @@ drm-kmod build), `tb` loaded:
 The SMU constraint mask `0x1ff9dd9` leaves out GFX (bit 2), and FreeBSD
 reads the same mask (`dev.amdsmu.0.ip_blocks.GFX.active: 0`). Linux only
 prints tracked blocks; FreeBSD's `amdsmu_resume_check()` walks every name,
-so the GFX "blocker" was a false report. Fix (patch table row 2b): skip
+so the GFX "blocker" was a false report. Fix (patch table row 2c): skip
 blocks with `ip_blocks_active[i]` false, as Linux does. That leaves JPEG_1 as the only
 real blocker with amdgpu and `tb` loaded; Linux reports JPEG_1 active for
 5309 us only. amdgpu sends the same JPEG1 power-down on both systems, so
@@ -621,10 +622,11 @@ amdsmu resets and starts the SMU log only at attach; Linux does it before
 every suspend (`amd_pmc_setup_smu_logging()` in the prepare hook). Without
 that the "last active time" accumulates: a second suspend in one boot
 reported `JPEG_1.last_time: 43088401`, exactly the two sleeps (15666760 +
-27421641 us), which the "longer than the sleep" filter then hid.
+27421641 us). The reset also clears the totals and `hint_count`, so
+amdsmu adds the previous values back after each resume.
 
 With amdsmu sending `SMU_MSG_LOG_RESET` and `SMU_MSG_LOG_START` before the
-hint (patch table row 2c), the GFX filter, amdgpu and `tb` (both
+hint (patch table row 2), the GFX filter, amdgpu and `tb` (both
 routers asleep), one 13.3 s sleep:
 
 ```
@@ -765,3 +767,6 @@ power, and the no-wake is a hang, not a lost S0i3 wake.
 | 2026-11-15 | debug: every CPU forced to C3 at suspend, no BM demotion, `sleep_delay=0` | quiet sleep, no wake (key, power button); forced power off |
 | 2026-11-15 | `sleep_delay=0` only | wakes; JPEG_0 and JPEG_1 block 1044.7 s; cpu0-2 and cpu31 never in C3 |
 | 2026-11-15 | forced-C3 kernel on battery, 30 min, forced off | 88% to 83% (about 5-6 W): not S0i3, a hang |
+| 2026-12-23 | #129 head f03bcd10ec70 as a module on main de2a735951d4, `cx_lowest` Cmax, two `zzz` | `LOG_RESET` before each sleep zeroes the totals: after the second sleep `total_time_in_sw_drips` 50812492 = last sleep, `hint_count` 1 |
+| 2026-12-23 | same + totals carried over the reset (8ab188f2d88e) | two sleeps: `total_time_in_sw_drips` 68183736 + 89224309 = 157408045, `hint_count` 2; per-block times cover the last sleep only |
+| 2026-12-23 | + `USB4_1` ignored row instead of the "longer than the sleep" filter (5472f4c3987b) | 96.35 s sleep: blockers USB3_0, USB3_1 only; `USB4_1.last_time` 30064771073 not reported; GFX and JPEG_1 1437256 us (no amdgpu) |
