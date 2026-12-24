@@ -51,10 +51,24 @@ def save(path, members, log):
     os.replace(tmp, path)
 
 
+def unframe(log):
+    """Drop FRAME opcodes (protocol 4+, Ren'Py 8.5).
+
+    They hold byte lengths that patching would invalidate, and are optional.
+    """
+    out = bytearray()
+    last = 0
+    for op, _, pos in pickletools.genops(log):
+        if op.name == "FRAME":
+            out += log[last:pos]
+            last = pos + 9  # opcode + 8-byte length
+    return bytes(out + log[last:])
+
+
 def get_log(members):
     for info, data in members:
         if info.filename == "log":
-            return data
+            return unframe(data)
     sys.exit("error: no 'log' member, not a Ren'Py save")
 
 
@@ -66,8 +80,6 @@ def scan(log):
     with a memo PUT in between.
     """
     ops = list(pickletools.genops(log))
-    if any(op.name == "FRAME" for op, _, _ in ops):
-        sys.exit("error: framed pickle (protocol 4+) not supported")
     memo = {}
     nmemo = 0
     for k, (op, arg, pos) in enumerate(ops):
