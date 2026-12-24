@@ -15,8 +15,8 @@ Usage:
   renpy-save.py set FILE NAME=VALUE [NAME=VALUE ...]
 
 NAME may omit the "store." prefix. 'set' writes a timestamped FILE.<date>.bak
-before overwriting FILE. Ren'Py >= 8.1 signs saves: a patched save triggers
-a one-time "created on another device" prompt, answer yes to load it.
+before overwriting FILE. Ren'Py >= 8.1 signs saves: 'set' drops the signature,
+so loading shows a "created on another device" prompt, answer yes.
 """
 
 import argparse
@@ -47,6 +47,9 @@ def save(path, members, log):
     tmp = path + ".tmp"
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
         for info, data in members:
+            # Ren'Py always rejects a stale signature, but prompts if absent
+            if info.filename == "signatures":
+                continue
             z.writestr(info, log if info.filename == "log" else data)
     os.replace(tmp, path)
 
