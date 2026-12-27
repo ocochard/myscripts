@@ -1,4 +1,4 @@
-From 8ab188f2d88edb002a8c335c9eeebcc366c3bea4 Mon Sep 17 00:00:00 2001
+From 693f743f5291c8a554fcbaa48837bfeb1f929bd7 Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Sun, 15 Nov 2026 19:12:48 +0000
 Subject: [PATCH 2/4] amdsmu: Restart the SMU log before each suspend
@@ -9,24 +9,29 @@ report misread them.  Reset and start it before the sleep hint, as
 Linux amd_pmc does.  The reset also clears the totals and the hint
 count, so add the previous values back after resume.
 ---
- sys/dev/amdsmu/amdsmu.c | 26 ++++++++++++++++++++++++--
- 1 file changed, 24 insertions(+), 2 deletions(-)
+ sys/dev/amdsmu/amdsmu.c | 29 +++++++++++++++++++++++++++--
+ sys/dev/amdsmu/amdsmu.h |  1 +
+ 2 files changed, 28 insertions(+), 2 deletions(-)
 
 diff --git a/sys/dev/amdsmu/amdsmu.c b/sys/dev/amdsmu/amdsmu.c
-index 4d833e90cf11..5ca13439d436 100644
+index 05e6df8e1d40..c36f59c3f4b7 100644
 --- a/sys/dev/amdsmu/amdsmu.c
 +++ b/sys/dev/amdsmu/amdsmu.c
-@@ -295,6 +295,9 @@ amdsmu_suspend(device_t dev, enum power_stype stype)
+@@ -292,8 +292,13 @@ amdsmu_fetch_idlemask(device_t dev)
+ static void
+ amdsmu_suspend(device_t dev, enum power_stype stype)
  {
++	struct amdsmu_softc *sc = device_get_softc(dev);
++
  	if (stype != POWER_STYPE_SUSPEND_TO_IDLE)
  		return;
 +	/* Restart the SMU log so the metrics cover only this suspend. */
-+	amdsmu_cmd(dev, SMU_MSG_LOG_RESET, 0, NULL);
++	sc->metrics_reset = amdsmu_cmd(dev, SMU_MSG_LOG_RESET, 0, NULL) == 0;
 +	amdsmu_cmd(dev, SMU_MSG_LOG_START, 0, NULL);
  	/*
  	 * XXX It seems that Cezanne needs a special workaround here for
  	 * firmware versions < 64.53.  See amd_pmc_verify_czn_rtc() in Linux.
-@@ -306,12 +309,31 @@ amdsmu_suspend(device_t dev, enum power_stype stype)
+@@ -305,12 +310,32 @@ amdsmu_suspend(device_t dev, enum power_stype stype)
  static void
  amdsmu_resume(device_t dev, enum power_stype stype)
  {
@@ -42,15 +47,16 @@ index 4d833e90cf11..5ca13439d436 100644
 -	/* Update metrics after resume. */
 -	amdsmu_dump_metrics(dev);
 +	/*
-+	 * Update metrics after resume.  The log reset in amdsmu_suspend()
-+	 * also cleared the totals, so add the previous ones back.
++	 * Update metrics after resume.  If the log reset in amdsmu_suspend()
++	 * succeeded, it also cleared the totals, so add the previous ones
++	 * back.
 +	 */
 +	hints = m->hint_count;
 +	entering = m->total_time_entering_s0i3;
 +	resuming = m->total_time_resuming;
 +	s0i3 = m->total_time_in_s0i3;
 +	drips = m->total_time_in_sw_drips;
-+	if (amdsmu_dump_metrics(dev) == 0) {
++	if (amdsmu_dump_metrics(dev) == 0 && sc->metrics_reset) {
 +		m->hint_count += hints;
 +		m->total_time_entering_s0i3 += entering;
 +		m->total_time_resuming += resuming;
@@ -60,6 +66,18 @@ index 4d833e90cf11..5ca13439d436 100644
  	amdsmu_fetch_idlemask(dev);
  }
  
+diff --git a/sys/dev/amdsmu/amdsmu.h b/sys/dev/amdsmu/amdsmu.h
+index e19e9fe6fa1c..f0d41dd1af33 100644
+--- a/sys/dev/amdsmu/amdsmu.h
++++ b/sys/dev/amdsmu/amdsmu.h
+@@ -176,6 +176,7 @@ struct amdsmu_softc {
+ 
+ 	bus_space_handle_t	metrics_space;
+ 	struct amdsmu_metrics	metrics;
++	bool			metrics_reset;
+ 	uint32_t		idlemask;
+ 	uint32_t		smu_msg;
+ };
 -- 
 2.56.1
 

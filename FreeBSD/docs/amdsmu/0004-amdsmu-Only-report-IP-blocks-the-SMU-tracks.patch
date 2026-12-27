@@ -1,4 +1,4 @@
-From 5472f4c3987b48bdf29d2c5cf762bd9abf885a31 Mon Sep 17 00:00:00 2001
+From ebb342d5a19537527b5d72fcec3b01305e099bb4 Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Sun, 15 Nov 2026 16:05:25 +0000
 Subject: [PATCH 4/4] amdsmu: Only report IP blocks the SMU tracks
@@ -12,10 +12,10 @@ suspend.  Skip them, as Linux amd_pmc does.
  1 file changed, 3 insertions(+)
 
 diff --git a/sys/dev/amdsmu/amdsmu.c b/sys/dev/amdsmu/amdsmu.c
-index 436ef1989bb7..cc62d33e54dc 100644
+index 3b12f2222638..3ce522398342 100644
 --- a/sys/dev/amdsmu/amdsmu.c
 +++ b/sys/dev/amdsmu/amdsmu.c
-@@ -377,6 +377,9 @@ amdsmu_resume_check(device_t dev, enum power_stype stype)
+@@ -379,6 +379,9 @@ amdsmu_resume_check(device_t dev, enum power_stype stype)
  	}
  
  	for (size_t i = 0; i < sc->product->ip_block_count; i++) {

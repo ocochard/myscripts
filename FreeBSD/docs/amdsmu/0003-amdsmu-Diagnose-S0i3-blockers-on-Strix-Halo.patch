@@ -1,4 +1,4 @@
-From 715178f346e97ae5610bd24e7e02ee122f3fe9c2 Mon Sep 17 00:00:00 2001
+From 58d52dbe44fead67d38746a395dee39131c58e2e Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Sun, 15 Nov 2026 09:07:55 +0000
 Subject: [PATCH 3/4] amdsmu: Diagnose S0i3 blockers on Strix Halo
@@ -13,10 +13,10 @@ this also hides USB4_1 on Phoenix and Krackan Point.
  2 files changed, 3 insertions(+)
 
 diff --git a/sys/dev/amdsmu/amdsmu.c b/sys/dev/amdsmu/amdsmu.c
-index 5ca13439d436..436ef1989bb7 100644
+index c36f59c3f4b7..3b12f2222638 100644
 --- a/sys/dev/amdsmu/amdsmu.c
 +++ b/sys/dev/amdsmu/amdsmu.c
-@@ -366,6 +366,7 @@ amdsmu_resume_check(device_t dev, enum power_stype stype)
+@@ -368,6 +368,7 @@ amdsmu_resume_check(device_t dev, enum power_stype stype)
  	switch (sc->product->amdsmu_deviceid) {
  	case PCI_DEVICEID_AMD_PHOENIX_ROOT:
  	case PCI_DEVICEID_AMD_KRACKAN_POINT_ROOT:
@@ -25,7 +25,7 @@ index 5ca13439d436..436ef1989bb7 100644
  	default:
  		device_printf(dev, "only limited diagnostic information "
 diff --git a/sys/dev/amdsmu/amdsmu.h b/sys/dev/amdsmu/amdsmu.h
-index e19e9fe6fa1c..c97ec0c38242 100644
+index f0d41dd1af33..6fc292fc8444 100644
 --- a/sys/dev/amdsmu/amdsmu.h
 +++ b/sys/dev/amdsmu/amdsmu.h
 @@ -148,6 +148,8 @@ static const struct amdsmu_diagnostics {
