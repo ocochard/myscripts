@@ -1,0 +1,1185 @@
+From a236f21b8199e92d4d9db7cbad79efdc6053c9f3 Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Sun, 27 Dec 2026 14:22:22 +0100
+Subject: [PATCH 01/10] ip_mroute: Stay enabled while a FIB has a router
+
+Stopping the router of one FIB cleared V_ip_mrouting_enabled for all of
+them: the other FIBs stopped forwarding, and if_detached_event() left
+their vifs pointing to destroyed interfaces, which add_vif() does not
+reference.
+
+Fixes:	4c486fe40267 ("ip_mroute: FIBify")
+---
+ sys/netinet/ip_mroute.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/sys/netinet/ip_mroute.c b/sys/netinet/ip_mroute.c
+index b4b2425543f8..1d186a202a42 100644
+--- a/sys/netinet/ip_mroute.c
++++ b/sys/netinet/ip_mroute.c
+@@ -793,6 +793,7 @@ X_ip_mrouter_done(struct socket *so)
+ 	u_long i;
+ 	vifi_t vifi;
+ 	struct bw_upcall *bu;
++	bool enabled;
+ 
+ 	mfct = somfctable(so);
+ 
+@@ -806,7 +807,15 @@ X_ip_mrouter_done(struct socket *so)
+ 	 * Detach/disable hooks to the reset of the system.
+ 	 */
+ 	mfct->router = NULL;
+-	V_ip_mrouting_enabled = false;
++	/* Keep forwarding enabled while a router remains on another FIB. */
++	enabled = false;
++	for (i = 0; i < V_nmfctables; i++) {
++		if (V_mfctables[i].router != NULL) {
++			enabled = true;
++			break;
++		}
++	}
++	V_ip_mrouting_enabled = enabled;
+ 	atomic_subtract_int(&ip_mrouter_cnt, 1);
+ 	mfct->api_config = 0;
+ 
+-- 
+2.56.1
+
+
+From 7f8e52ffc4333d706a1f46f4f0977af0f514f409 Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Sun, 27 Dec 2026 15:18:34 +0100
+Subject: [PATCH 02/10] ip_mroute: Keep the upcall task running while a FIB has
+ a router
+
+The task queue serves all FIBs, but stopping the router of one FIB
+blocked it, so the others sent their bandwidth upcalls only from the
+callout. Starting a router reinitialized the task even if it was queued,
+which could insert it twice.
+
+Fixes:	4c486fe40267 ("ip_mroute: FIBify")
+---
+ sys/netinet/ip_mroute.c | 15 ++++++++-------
+ 1 file changed, 8 insertions(+), 7 deletions(-)
+
+diff --git a/sys/netinet/ip_mroute.c b/sys/netinet/ip_mroute.c
+index 1d186a202a42..0d82b76bb471 100644
+--- a/sys/netinet/ip_mroute.c
++++ b/sys/netinet/ip_mroute.c
+@@ -759,8 +759,6 @@ ip_mrouter_init(struct socket *so, int version)
+ 		return (ENOMEM);
+ 	}
+ 
+-	TASK_INIT(&V_task, 0, ip_mrouter_upcall_thread, curvnet);
+-	taskqueue_cancel(V_task_queue, &V_task, NULL);
+ 	taskqueue_unblock(V_task_queue);
+ 
+ 	callout_reset(&V_expire_upcalls_ch, EXPIRE_TIMEOUT, expire_upcalls_all,
+@@ -825,16 +823,18 @@ X_ip_mrouter_done(struct socket *so)
+ 	 */
+ 	NET_EPOCH_WAIT();
+ 
+-	/* Stop and drain task queue */
+-	taskqueue_block(V_task_queue);
+-	while (taskqueue_cancel(V_task_queue, &V_task, NULL)) {
+-		taskqueue_drain(V_task_queue, &V_task);
++	/* The task queue serves the routers of all FIBs. */
++	if (!enabled) {
++		taskqueue_block(V_task_queue);
++		while (taskqueue_cancel(V_task_queue, &V_task, NULL))
++			taskqueue_drain(V_task_queue, &V_task);
+ 	}
+ 
+ 	ifps = malloc(MAXVIFS * sizeof(*ifps), M_TEMP, M_WAITOK);
+ 
+ 	MRW_WLOCK();
+-	taskqueue_cancel(V_task_queue, &V_task, NULL);
++	if (!enabled)
++		taskqueue_cancel(V_task_queue, &V_task, NULL);
+ 
+ 	/* Destroy upcall ring */
+ 	while ((bu = buf_ring_dequeue_mc(mfct->bw_upcalls)) != NULL) {
+@@ -2922,6 +2922,7 @@ vnet_mroute_init(const void *unused __unused)
+ 	V_task_queue = taskqueue_create_fast("ip_mroute_tskq", M_NOWAIT,
+ 		    taskqueue_thread_enqueue, &V_task_queue);
+ 	taskqueue_start_threads(&V_task_queue, 1, PI_NET, "ip_mroute_tskq task");
++	TASK_INIT(&V_task, 0, ip_mrouter_upcall_thread, curvnet);
+ }
+ VNET_SYSINIT(vnet_mroute_init, SI_SUB_PROTO_MC, SI_ORDER_ANY, vnet_mroute_init,
+     NULL);
+-- 
+2.56.1
+
+
+From 663d5e01d37f21cc30a78bc40dc3b1a14e72cfe9 Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Sun, 27 Dec 2026 16:57:31 +0100
+Subject: [PATCH 03/10] ip_mroute: Stop the callouts when the last router stops
+
+The callouts kept running after every router had stopped: the module
+could be unloaded under them, and vnet_mroute_uninit() freed the tables
+before draining them.
+
+Fixes:	4c486fe40267 ("ip_mroute: FIBify")
+---
+ sys/netinet/ip_mroute.c | 17 ++++++++++++-----
+ 1 file changed, 12 insertions(+), 5 deletions(-)
+
+diff --git a/sys/netinet/ip_mroute.c b/sys/netinet/ip_mroute.c
+index 0d82b76bb471..7dc56fb46258 100644
+--- a/sys/netinet/ip_mroute.c
++++ b/sys/netinet/ip_mroute.c
+@@ -823,7 +823,7 @@ X_ip_mrouter_done(struct socket *so)
+ 	 */
+ 	NET_EPOCH_WAIT();
+ 
+-	/* The task queue serves the routers of all FIBs. */
++	/* The task queue and the callouts serve the routers of all FIBs. */
+ 	if (!enabled) {
+ 		taskqueue_block(V_task_queue);
+ 		while (taskqueue_cancel(V_task_queue, &V_task, NULL))
+@@ -833,8 +833,11 @@ X_ip_mrouter_done(struct socket *so)
+ 	ifps = malloc(MAXVIFS * sizeof(*ifps), M_TEMP, M_WAITOK);
+ 
+ 	MRW_WLOCK();
+-	if (!enabled)
++	if (!enabled) {
+ 		taskqueue_cancel(V_task_queue, &V_task, NULL);
++		callout_stop(&V_expire_upcalls_ch);
++		callout_stop(&V_bw_upcalls_ch);
++	}
+ 
+ 	/* Destroy upcall ring */
+ 	while ((bu = buf_ring_dequeue_mc(mfct->bw_upcalls)) != NULL) {
+@@ -882,6 +885,11 @@ X_ip_mrouter_done(struct socket *so)
+ 	mfct->register_vif = VIFI_INVALID;
+ 
+ 	MRW_WUNLOCK();
++	/* A stopped callout may still be waiting for the lock. */
++	if (!enabled) {
++		callout_drain(&V_expire_upcalls_ch);
++		callout_drain(&V_bw_upcalls_ch);
++	}
+ 	MRW_TEARDOWN_WUNLOCK();
+ 
+ 	/*
+@@ -2932,6 +2940,8 @@ vnet_mroute_uninit(const void *unused __unused)
+ {
+ 	/* Taskqueue should be cancelled and drained before freeing */
+ 	taskqueue_free(V_task_queue);
++	callout_drain(&V_expire_upcalls_ch);
++	callout_drain(&V_bw_upcalls_ch);
+ 
+ 	for (int i = 0; i < V_rt_numfibs; i++) {
+ 		struct mfctable *mfct;
+@@ -2940,9 +2950,6 @@ vnet_mroute_uninit(const void *unused __unused)
+ 		free(mfct->nexpire, M_MRTABLE);
+ 	}
+ 	free(V_mfctables, M_MRTABLE);
+-
+-	callout_drain(&V_expire_upcalls_ch);
+-	callout_drain(&V_bw_upcalls_ch);
+ }
+ VNET_SYSUNINIT(vnet_mroute_uninit, SI_SUB_PROTO_MC, SI_ORDER_MIDDLE,
+     vnet_mroute_uninit, NULL);
+-- 
+2.56.1
+
+
+From c55c29259e4ce4e160fac53b6a9a558c62d4db1c Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Sun, 27 Dec 2026 18:16:54 +0100
+Subject: [PATCH 04/10] ip_mroute: Do not drain a meter callout with the lock
+ held
+
+The callout of an LEQ meter takes the mrouter lock, so draining it with
+the lock held deadlocked if it fired at that moment. Stop it under the
+lock and drain it once the lock is dropped. Destroy the mutex of GEQ
+meters too, which was leaked.
+
+Fixes:	d1cd99b14741 ("ip_mroute: refactor bw_meter API")
+---
+ sys/netinet/ip_mroute.c | 58 +++++++++++++++++++++++++++++++++--------
+ 1 file changed, 47 insertions(+), 11 deletions(-)
+
+diff --git a/sys/netinet/ip_mroute.c b/sys/netinet/ip_mroute.c
+index 7dc56fb46258..487219e5a463 100644
+--- a/sys/netinet/ip_mroute.c
++++ b/sys/netinet/ip_mroute.c
+@@ -223,6 +223,10 @@ VNET_DEFINE_STATIC(struct callout, expire_upcalls_ch);
+  */
+ static MALLOC_DEFINE(M_BWMETER, "bwmeter", "multicast upcall bw meters");
+ 
++/* LEQ meters removed under the lock, freed once their callout is drained */
++VNET_DEFINE_STATIC(struct bw_meter *, bw_meters_dead);
++#define	V_bw_meters_dead	VNET(bw_meters_dead)
++
+ /*
+  * Pending upcalls are stored in a ring which is flushed when
+  * full, or periodically
+@@ -334,6 +338,7 @@ static void	expire_mfc(struct mfc *);
+ static void	expire_upcalls(struct mfctable *);
+ static void	expire_upcalls_all(void *);
+ static void	free_bw_list(struct bw_meter *);
++static void	free_dead_bw_meters(void);
+ static int	get_sg_cnt(struct mfctable *, struct sioc_sg_req *);
+ static int	get_vif_cnt(struct mfctable *, struct sioc_vif_req *);
+ static void	if_detached_event(void *, struct ifnet *);
+@@ -694,6 +699,7 @@ if_detached_event(void *arg __unused, struct ifnet *ifp)
+ 	for (int i = 0; i < V_nmfctables; i++)
+ 		count += detach_ifnet(&V_mfctables[i], ifp);
+ 	MRW_WUNLOCK();
++	free_dead_bw_meters();
+ 
+ 	for (int i = 0; i < count; i++)
+ 		if_free(ifp);
+@@ -885,6 +891,7 @@ X_ip_mrouter_done(struct socket *so)
+ 	mfct->register_vif = VIFI_INVALID;
+ 
+ 	MRW_WUNLOCK();
++	free_dead_bw_meters();
+ 	/* A stopped callout may still be waiting for the lock. */
+ 	if (!enabled) {
+ 		callout_drain(&V_expire_upcalls_ch);
+@@ -1331,6 +1338,7 @@ del_mfc(struct mfctable *mfct, struct mfcctl2 *mfccp)
+ 	expire_mfc(rt);
+ 
+ 	MRW_WUNLOCK();
++	free_dead_bw_meters();
+ 
+ 	return (0);
+ }
+@@ -2081,16 +2089,45 @@ add_bw_upcall(struct mfctable *mfct, struct bw_upcall *req)
+ static void
+ free_bw_list(struct bw_meter *list)
+ {
++	MRW_WLOCK_ASSERT();
++
+ 	while (list != NULL) {
+ 		struct bw_meter *x = list;
+ 
+-		/* MRW_WLOCK must be held here */
+-		if (x->bm_flags & BW_METER_LEQ) {
+-			callout_drain(&x->bm_meter_callout);
+-			mtx_destroy(&x->bm_mtx);
+-		}
+-
+ 		list = list->bm_mfc_next;
++		if (x->bm_flags & BW_METER_LEQ) {
++			/*
++			 * The callout may be waiting for the lock we hold, so
++			 * it can be stopped here but not drained.
++			 */
++			callout_stop(&x->bm_meter_callout);
++			x->bm_mfc_next = V_bw_meters_dead;
++			V_bw_meters_dead = x;
++		} else {
++			mtx_destroy(&x->bm_mtx);
++			free(x, M_BWMETER);
++		}
++	}
++}
++
++/*
++ * Free the LEQ meters stopped by free_bw_list(). Called without the lock,
++ * which their callouts may be waiting for.
++ */
++static void
++free_dead_bw_meters(void)
++{
++	struct bw_meter *list, *x;
++
++	MRW_WLOCK();
++	list = V_bw_meters_dead;
++	V_bw_meters_dead = NULL;
++	MRW_WUNLOCK();
++
++	while ((x = list) != NULL) {
++		list = x->bm_mfc_next;
++		callout_drain(&x->bm_meter_callout);
++		mtx_destroy(&x->bm_mtx);
+ 		free(x, M_BWMETER);
+ 	}
+ }
+@@ -2130,6 +2167,7 @@ del_bw_upcall(struct mfctable *mfct, struct bw_upcall *req)
+ 		mfc->mfc_bw_meter_geq = NULL;
+ 		free_bw_list(list);
+ 		MRW_WUNLOCK();
++		free_dead_bw_meters();
+ 		return 0;
+ 	} else {			/* Delete a single bw_meter entry */
+ 		struct bw_meter *prev;
+@@ -2158,12 +2196,10 @@ del_bw_upcall(struct mfctable *mfct, struct bw_upcall *req)
+ 			else
+ 				*bwm_ptr = x->bm_mfc_next;/* new head of list */
+ 
+-			if (req->bu_flags & BW_UPCALL_LEQ)
+-				callout_stop(&x->bm_meter_callout);
+-
++			x->bm_mfc_next = NULL;
++			free_bw_list(x);
+ 			MRW_WUNLOCK();
+-			/* Free the bw_meter entry */
+-			free(x, M_BWMETER);
++			free_dead_bw_meters();
+ 			return 0;
+ 		} else {
+ 			MRW_WUNLOCK();
+-- 
+2.56.1
+
+
+From 5393ef655c4a1202e9a7066745cd26544e0b0b08 Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Mon, 28 Dec 2026 08:16:07 +0100
+Subject: [PATCH 05/10] ip_mroute: Free only the register interface when a vif
+ is in use
+
+When the vif was already in use, add_vif() called if_free() on the
+interface it was given, which it holds no reference on, and kept its
+allmulti reference. For a register vif, it left register_vif pointing
+to the vif it failed to add.
+
+Fixes:	f61cb12aac8d ("mroute: fix locking issues")
+---
+ sys/netinet/ip_mroute.c | 21 +++++++++++++--------
+ 1 file changed, 13 insertions(+), 8 deletions(-)
+
+diff --git a/sys/netinet/ip_mroute.c b/sys/netinet/ip_mroute.c
+index 487219e5a463..74e00c09702d 100644
+--- a/sys/netinet/ip_mroute.c
++++ b/sys/netinet/ip_mroute.c
+@@ -1023,12 +1023,8 @@ add_vif(struct mfctable *mfct, int fibnum, struct vifctl *vifcp)
+ 		CTR1(KTR_IPMF, "%s: tunnels are no longer supported", __func__);
+ 		return EOPNOTSUPP;
+ 	} else if (vifcp->vifc_flags & VIFF_REGISTER) {
+-		ifp = mfct->register_if = if_alloc(IFT_LOOP);
++		ifp = if_alloc(IFT_LOOP);
+ 		CTR2(KTR_IPMF, "%s: add register vif for ifp %p", __func__, ifp);
+-		if (mfct->register_vif == VIFI_INVALID) {
+-			if_initname(mfct->register_if, "register_vif", 0);
+-			mfct->register_vif = vifcp->vifc_vifi;
+-		}
+ 	} else {		/* Make sure the interface supports multicast */
+ 		if ((ifp->if_flags & IFF_MULTICAST) == 0)
+ 			return EOPNOTSUPP;
+@@ -1042,14 +1038,23 @@ add_vif(struct mfctable *mfct, int fibnum, struct vifctl *vifcp)
+ 	MRW_WLOCK();
+ 
+ 	if (!in_nullhost(vifp->v_lcl_addr)) {
+-		if (ifp)
+-			mfct->register_if = NULL;
+ 		MRW_WUNLOCK();
+-		if (ifp)
++		/* Only the register interface is ours to free. */
++		if (vifcp->vifc_flags & VIFF_REGISTER)
+ 			if_free(ifp);
++		else
++			if_allmulti(ifp, 0);
+ 		return EADDRINUSE;
+ 	}
+ 
++	if (vifcp->vifc_flags & VIFF_REGISTER) {
++		mfct->register_if = ifp;
++		if (mfct->register_vif == VIFI_INVALID) {
++			if_initname(ifp, "register_vif", 0);
++			mfct->register_vif = vifcp->vifc_vifi;
++		}
++	}
++
+ 	vifp->v_flags     = vifcp->vifc_flags;
+ 	vifp->v_threshold = vifcp->vifc_threshold;
+ 	vifp->v_lcl_addr  = vifcp->vifc_lcl_addr;
+-- 
+2.56.1
+
+
+From e67440014f6eab5192c4f2a9a30fa93348413a7f Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Sun, 27 Dec 2026 20:01:23 +0100
+Subject: [PATCH 06/10] ip_mroute: Check under the lock that the socket is
+ still the router
+
+X_ip_mrouter_set() checks the router without the lock, so MRT_DONE or
+the MRT_INIT of another socket can run before the handler. The handler
+then used the freed hash table, changed the table of the new router, or
+left a vif, the PIM setting or the API flags to the next router.
+
+Fixes:	443fc3176dee ("Introduce a number of changes to the MROUTING code.")
+---
+ sys/netinet/ip_mroute.c | 110 ++++++++++++++++++++++++++--------------
+ 1 file changed, 72 insertions(+), 38 deletions(-)
+
+diff --git a/sys/netinet/ip_mroute.c b/sys/netinet/ip_mroute.c
+index 74e00c09702d..701ec8a5dc02 100644
+--- a/sys/netinet/ip_mroute.c
++++ b/sys/netinet/ip_mroute.c
+@@ -320,17 +320,19 @@ static int	X_ip_mrouter_set(struct socket *, struct sockopt *);
+ static int	X_legal_vif_num(int, int);
+ static int	X_mrt_ioctl(u_long, caddr_t, int);
+ 
+-static int	add_bw_upcall(struct mfctable *, struct bw_upcall *);
+-static int	add_mfc(struct mfctable *, struct mfcctl2 *);
+-static int	add_vif(struct mfctable *, int, struct vifctl *);
++static int	add_bw_upcall(struct mfctable *, struct socket *,
++		    struct bw_upcall *);
++static int	add_mfc(struct mfctable *, struct socket *, struct mfcctl2 *);
++static int	add_vif(struct mfctable *, struct socket *, struct vifctl *);
+ static void	bw_meter_prepare_upcall(struct bw_meter *, struct timeval *);
+ static void	bw_meter_geq_receive_packet(struct bw_meter *, int,
+ 		    struct timeval *);
+ static void	bw_upcalls_send(struct mfctable *);
+ static void	bw_upcalls_send_all(void);
+-static int	del_bw_upcall(struct mfctable *, struct bw_upcall *);
+-static int	del_mfc(struct mfctable *, struct mfcctl2 *);
+-static int	del_vif(struct mfctable *, vifi_t);
++static int	del_bw_upcall(struct mfctable *, struct socket *,
++		    struct bw_upcall *);
++static int	del_mfc(struct mfctable *, struct socket *, struct mfcctl2 *);
++static int	del_vif(struct mfctable *, struct socket *, vifi_t);
+ static int	del_vif_locked(struct mfctable *, vifi_t, struct ifnet **,
+ 		    struct ifnet **);
+ static void	expire_bw_upcalls_send(void *);
+@@ -358,8 +360,8 @@ static int	pim_register_send_rp(struct mfctable *, struct ip *,
+ static int	pim_register_send_upcall(struct mfctable *, struct ip *,
+ 		    struct vif *, struct mbuf *, struct mfc *);
+ static void	send_packet(struct vif *, struct mbuf *);
+-static int	set_api_config(struct mfctable *, uint32_t *);
+-static int	set_assert(struct mfctable *, int);
++static int	set_api_config(struct mfctable *, struct socket *, uint32_t *);
++static int	set_assert(struct mfctable *, struct socket *, int);
+ static int	socket_send(struct socket *, struct mbuf *,
+ 		    struct sockaddr_in *);
+ 
+@@ -443,6 +445,10 @@ X_ip_mrouter_set(struct socket *so, struct sockopt *sopt)
+ 	struct bw_upcall bw_upcall;
+ 	uint32_t i;
+ 
++	/*
++	 * MRT_DONE or the MRT_INIT of another socket may run once this check
++	 * is done, so each handler checks the router again under the lock.
++	 */
+ 	mfct = somfctable(so);
+ 	if (so != mfct->router && sopt->sopt_name != MRT_INIT)
+ 		return EPERM;
+@@ -462,13 +468,13 @@ X_ip_mrouter_set(struct socket *so, struct sockopt *sopt)
+ 		error = sooptcopyin(sopt, &vifc, sizeof vifc, sizeof vifc);
+ 		if (error)
+ 			break;
+-		error = add_vif(mfct, so->so_fibnum, &vifc);
++		error = add_vif(mfct, so, &vifc);
+ 		break;
+ 	case MRT_DEL_VIF:
+ 		error = sooptcopyin(sopt, &vifi, sizeof vifi, sizeof vifi);
+ 		if (error)
+ 			break;
+-		error = del_vif(mfct, vifi);
++		error = del_vif(mfct, so, vifi);
+ 		break;
+ 	case MRT_ADD_MFC:
+ 	case MRT_DEL_MFC:
+@@ -488,22 +494,22 @@ X_ip_mrouter_set(struct socket *so, struct sockopt *sopt)
+ 		if (error)
+ 			break;
+ 		if (sopt->sopt_name == MRT_ADD_MFC)
+-			error = add_mfc(mfct, &mfc);
++			error = add_mfc(mfct, so, &mfc);
+ 		else
+-			error = del_mfc(mfct, &mfc);
++			error = del_mfc(mfct, so, &mfc);
+ 		break;
+ 
+ 	case MRT_ASSERT:
+ 		error = sooptcopyin(sopt, &optval, sizeof optval, sizeof optval);
+ 		if (error)
+ 			break;
+-		set_assert(mfct, optval);
++		set_assert(mfct, so, optval);
+ 		break;
+ 
+ 	case MRT_API_CONFIG:
+ 		error = sooptcopyin(sopt, &i, sizeof i, sizeof i);
+ 		if (!error)
+-			error = set_api_config(mfct, &i);
++			error = set_api_config(mfct, so, &i);
+ 		if (!error)
+ 			error = sooptcopyout(sopt, &i, sizeof i);
+ 		break;
+@@ -515,9 +521,9 @@ X_ip_mrouter_set(struct socket *so, struct sockopt *sopt)
+ 		if (error)
+ 			break;
+ 		if (sopt->sopt_name == MRT_ADD_BW_UPCALL)
+-			error = add_bw_upcall(mfct, &bw_upcall);
++			error = add_bw_upcall(mfct, so, &bw_upcall);
+ 		else
+-			error = del_bw_upcall(mfct, &bw_upcall);
++			error = del_bw_upcall(mfct, so, &bw_upcall);
+ 		break;
+ 
+ 	default:
+@@ -821,7 +827,6 @@ X_ip_mrouter_done(struct socket *so)
+ 	}
+ 	V_ip_mrouting_enabled = enabled;
+ 	atomic_subtract_int(&ip_mrouter_cnt, 1);
+-	mfct->api_config = 0;
+ 
+ 	/*
+ 	 * Wait for all epoch sections to complete to ensure the new value of
+@@ -872,6 +877,7 @@ X_ip_mrouter_done(struct socket *so)
+ 	bzero(mfct->viftable, sizeof(*mfct->viftable) * MAXVIFS);
+ 	mfct->numvifs = 0;
+ 	mfct->pim_assert_enabled = 0;
++	mfct->api_config = 0;
+ 
+ 	/*
+ 	 * Free all multicast forwarding cache entries.
+@@ -914,12 +920,18 @@ X_ip_mrouter_done(struct socket *so)
+  * Set PIM assert processing global
+  */
+ static int
+-set_assert(struct mfctable *mfct, int i)
++set_assert(struct mfctable *mfct, struct socket *so, int i)
+ {
+ 	if ((i != 1) && (i != 0))
+ 		return EINVAL;
+ 
++	MRW_WLOCK();
++	if (mfct->router != so) {
++		MRW_WUNLOCK();
++		return (EPERM);
++	}
+ 	mfct->pim_assert_enabled = i;
++	MRW_WUNLOCK();
+ 
+ 	return 0;
+ }
+@@ -928,7 +940,7 @@ set_assert(struct mfctable *mfct, int i)
+  * Configure API capabilities
+  */
+ int
+-set_api_config(struct mfctable *mfct, uint32_t *apival)
++set_api_config(struct mfctable *mfct, struct socket *so, uint32_t *apival)
+ {
+ 	u_long i;
+ 
+@@ -939,29 +951,25 @@ set_api_config(struct mfctable *mfct, uint32_t *apival)
+ 	 *  - pim_assert is not enabled
+ 	 *  - the MFC table is empty
+ 	 */
+-	if (mfct->numvifs > 0) {
++	MRW_WLOCK();
++	if (mfct->router != so || mfct->numvifs > 0 ||
++	    mfct->pim_assert_enabled) {
++		MRW_WUNLOCK();
+ 		*apival = 0;
+ 		return EPERM;
+ 	}
+-	if (mfct->pim_assert_enabled) {
+-		*apival = 0;
+-		return EPERM;
+-	}
+-
+-	MRW_RLOCK();
+ 
+ 	for (i = 0; i < mfchashsize; i++) {
+ 		if (LIST_FIRST(&mfct->mfchashtbl[i]) != NULL) {
+-			MRW_RUNLOCK();
++			MRW_WUNLOCK();
+ 			*apival = 0;
+ 			return EPERM;
+ 		}
+ 	}
+ 
+-	MRW_RUNLOCK();
+-
+ 	mfct->api_config = *apival & mrt_api_support;
+ 	*apival = mfct->api_config;
++	MRW_WUNLOCK();
+ 
+ 	return 0;
+ }
+@@ -970,7 +978,7 @@ set_api_config(struct mfctable *mfct, uint32_t *apival)
+  * Add a vif to the vif table
+  */
+ static int
+-add_vif(struct mfctable *mfct, int fibnum, struct vifctl *vifcp)
++add_vif(struct mfctable *mfct, struct socket *so, struct vifctl *vifcp)
+ {
+ 	struct vif *vifp;
+ 	struct sockaddr_in sin = {sizeof sin, AF_INET};
+@@ -1011,7 +1019,7 @@ add_vif(struct mfctable *mfct, int fibnum, struct vifctl *vifcp)
+ 			return EADDRNOTAVAIL;
+ 		}
+ 		ifp = ifa->ifa_ifp;
+-		if (ifp->if_fib != fibnum) {
++		if (ifp->if_fib != so->so_fibnum) {
+ 			NET_EPOCH_EXIT(et);
+ 			return EADDRNOTAVAIL;
+ 		}
+@@ -1037,14 +1045,20 @@ add_vif(struct mfctable *mfct, int fibnum, struct vifctl *vifcp)
+ 
+ 	MRW_WLOCK();
+ 
+-	if (!in_nullhost(vifp->v_lcl_addr)) {
++	if (mfct->router != so)
++		error = EPERM;
++	else if (!in_nullhost(vifp->v_lcl_addr))
++		error = EADDRINUSE;
++	else
++		error = 0;
++	if (error != 0) {
+ 		MRW_WUNLOCK();
+ 		/* Only the register interface is ours to free. */
+ 		if (vifcp->vifc_flags & VIFF_REGISTER)
+ 			if_free(ifp);
+ 		else
+ 			if_allmulti(ifp, 0);
+-		return EADDRINUSE;
++		return (error);
+ 	}
+ 
+ 	if (vifcp->vifc_flags & VIFF_REGISTER) {
+@@ -1131,12 +1145,16 @@ del_vif_locked(struct mfctable *mfct, vifi_t vifi,
+ }
+ 
+ static int
+-del_vif(struct mfctable *mfct, vifi_t vifi)
++del_vif(struct mfctable *mfct, struct socket *so, vifi_t vifi)
+ {
+ 	int cc;
+ 	struct ifnet *free_ptr, *multi_leave;
+ 
+ 	MRW_WLOCK();
++	if (mfct->router != so) {
++		MRW_WUNLOCK();
++		return (EPERM);
++	}
+ 	cc = del_vif_locked(mfct, vifi, &multi_leave, &free_ptr);
+ 	MRW_WUNLOCK();
+ 
+@@ -1215,7 +1233,7 @@ expire_mfc(struct mfc *rt)
+  * Add an mfc entry
+  */
+ static int
+-add_mfc(struct mfctable *mfct, struct mfcctl2 *mfccp)
++add_mfc(struct mfctable *mfct, struct socket *so, struct mfcctl2 *mfccp)
+ {
+ 	struct mfc *rt;
+ 	struct rtdetq *rte;
+@@ -1224,6 +1242,10 @@ add_mfc(struct mfctable *mfct, struct mfcctl2 *mfccp)
+ 	struct epoch_tracker et;
+ 
+ 	MRW_WLOCK();
++	if (mfct->router != so) {
++		MRW_WUNLOCK();
++		return (EPERM);
++	}
+ 	rt = mfc_find(mfct, &mfccp->mfcc_origin, &mfccp->mfcc_mcastgrp);
+ 
+ 	/* If an entry already exists, just update the fields */
+@@ -1315,7 +1337,7 @@ add_mfc(struct mfctable *mfct, struct mfcctl2 *mfccp)
+  * Delete an mfc entry
+  */
+ static int
+-del_mfc(struct mfctable *mfct, struct mfcctl2 *mfccp)
++del_mfc(struct mfctable *mfct, struct socket *so, struct mfcctl2 *mfccp)
+ {
+ 	struct in_addr origin;
+ 	struct in_addr mcastgrp;
+@@ -1328,6 +1350,10 @@ del_mfc(struct mfctable *mfct, struct mfcctl2 *mfccp)
+ 			ntohl(origin.s_addr), (u_long)ntohl(mcastgrp.s_addr));
+ 
+ 	MRW_WLOCK();
++	if (mfct->router != so) {
++		MRW_WUNLOCK();
++		return (EPERM);
++	}
+ 
+ 	LIST_FOREACH(rt, &mfct->mfchashtbl[MFCHASH(origin, mcastgrp)],
+ 	    mfc_hash) {
+@@ -1996,7 +2022,7 @@ expire_bw_meter_leq(void *arg)
+  * Add a bw_meter entry
+  */
+ static int
+-add_bw_upcall(struct mfctable *mfct, struct bw_upcall *req)
++add_bw_upcall(struct mfctable *mfct, struct socket *so, struct bw_upcall *req)
+ {
+ 	struct mfc *mfc;
+ 	struct timeval delta = { BW_UPCALL_THRESHOLD_INTERVAL_MIN_SEC,
+@@ -2026,6 +2052,10 @@ add_bw_upcall(struct mfctable *mfct, struct bw_upcall *req)
+ 	 * Find if we have already same bw_meter entry
+ 	 */
+ 	MRW_WLOCK();
++	if (mfct->router != so) {
++		MRW_WUNLOCK();
++		return (EPERM);
++	}
+ 	mfc = mfc_find(mfct, &req->bu_src, &req->bu_dst);
+ 	if (mfc == NULL) {
+ 		MRW_WUNLOCK();
+@@ -2141,7 +2171,7 @@ free_dead_bw_meters(void)
+  * Delete one or multiple bw_meter entries
+  */
+ static int
+-del_bw_upcall(struct mfctable *mfct, struct bw_upcall *req)
++del_bw_upcall(struct mfctable *mfct, struct socket *so, struct bw_upcall *req)
+ {
+ 	struct mfc *mfc;
+ 	struct bw_meter *x, **bwm_ptr;
+@@ -2150,6 +2180,10 @@ del_bw_upcall(struct mfctable *mfct, struct bw_upcall *req)
+ 		return EOPNOTSUPP;
+ 
+ 	MRW_WLOCK();
++	if (mfct->router != so) {
++		MRW_WUNLOCK();
++		return (EPERM);
++	}
+ 
+ 	/* Find the corresponding MFC entry */
+ 	mfc = mfc_find(mfct, &req->bu_src, &req->bu_dst);
+-- 
+2.56.1
+
+
+From 8d66f94b4f57b2ddb76aa1112b62a0e1e456117a Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Mon, 28 Dec 2026 08:19:29 +0100
+Subject: [PATCH 07/10] ip_mroute: Find the table of a router socket by the
+ socket
+
+X_ip_mrouter_done() looked up the table of the current FIB of the
+socket. After SO_SETFIB, closing a router socket left its table with a
+router pointing to the freed socket. Refuse MRT_INIT on a socket that
+already routes another FIB, so that it has a single table.
+
+Fixes:	4c486fe40267 ("ip_mroute: FIBify")
+---
+ sys/netinet/ip_mroute.c | 20 +++++++++++++++++---
+ 1 file changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/sys/netinet/ip_mroute.c b/sys/netinet/ip_mroute.c
+index 701ec8a5dc02..b644d894771f 100644
+--- a/sys/netinet/ip_mroute.c
++++ b/sys/netinet/ip_mroute.c
+@@ -751,6 +751,14 @@ ip_mrouter_init(struct socket *so, int version)
+ 		MRW_TEARDOWN_WUNLOCK();
+ 		return EADDRINUSE;
+ 	}
++	/* A socket routes one FIB, see X_ip_mrouter_done(). */
++	for (int i = 0; i < V_nmfctables; i++) {
++		if (V_mfctables[i].router == so) {
++			MRW_WUNLOCK();
++			MRW_TEARDOWN_WUNLOCK();
++			return (EADDRINUSE);
++		}
++	}
+ 
+ 	mfct->mfchashtbl = hashinit_flags(mfchashsize, M_MRTABLE, &V_mfchash,
+ 	    HASH_NOWAIT);
+@@ -805,10 +813,16 @@ X_ip_mrouter_done(struct socket *so)
+ 	struct bw_upcall *bu;
+ 	bool enabled;
+ 
+-	mfct = somfctable(so);
+-
++	/* SO_SETFIB may have moved the socket away from the FIB it routes. */
+ 	MRW_TEARDOWN_WLOCK();
+-	if (so != mfct->router) {
++	mfct = NULL;
++	for (i = 0; i < V_nmfctables; i++) {
++		if (V_mfctables[i].router == so) {
++			mfct = &V_mfctables[i];
++			break;
++		}
++	}
++	if (mfct == NULL) {
+ 		MRW_TEARDOWN_WUNLOCK();
+ 		return;
+ 	}
+-- 
+2.56.1
+
+
+From b544aea46f24dd664c90f9be5d326956250172a7 Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Mon, 28 Dec 2026 08:20:03 +0100
+Subject: [PATCH 08/10] ip_mroute: Undo the table setup when the upcall ring
+ allocation fails
+
+The hash table leaked and the ring mutex stayed initialized, so the
+next MRT_INIT initialized it again.
+
+Fixes:	d40cd26a86a7 ("ip_mroute: rework ip_mroute")
+---
+ sys/netinet/ip_mroute.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/sys/netinet/ip_mroute.c b/sys/netinet/ip_mroute.c
+index b644d894771f..ff36ee10be09 100644
+--- a/sys/netinet/ip_mroute.c
++++ b/sys/netinet/ip_mroute.c
+@@ -774,6 +774,9 @@ ip_mrouter_init(struct socket *so, int version)
+ 	mfct->bw_upcalls = buf_ring_alloc(BW_UPCALLS_MAX, M_MRTABLE, M_NOWAIT,
+ 	    &mfct->bw_upcalls_mtx);
+ 	if (mfct->bw_upcalls == NULL) {
++		mtx_destroy(&mfct->bw_upcalls_mtx);
++		free(mfct->mfchashtbl, M_MRTABLE);
++		mfct->mfchashtbl = NULL;
+ 		MRW_WUNLOCK();
+ 		MRW_TEARDOWN_WUNLOCK();
+ 		return (ENOMEM);
+-- 
+2.56.1
+
+
+From 642a467a94c6628325e868f0da583644563d4095 Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Mon, 28 Dec 2026 12:16:07 +0100
+Subject: [PATCH 09/10] ip_mroute: Keep the tables in place when the number of
+ FIBs grows
+
+ip_mroute_rtnumfibs_change() copied the tables to a new array and freed
+the old one after an epoch wait. The setsockopt, ioctl, sysctl and
+interface detach handlers held a table pointer outside the epoch and the
+lock, so they used freed memory, and the copied vif mutexes kept their
+names in the freed array. Grow only an array of pointers to the tables,
+as grow_rtables() does.
+
+Fixes:	97a4bc9a0da7 ("ip(6)_mroute: Grow the routing tables when the number of FIBs changes")
+---
+ sys/netinet/ip_mroute.c | 67 +++++++++++++++++++++++++----------------
+ 1 file changed, 41 insertions(+), 26 deletions(-)
+
+diff --git a/sys/netinet/ip_mroute.c b/sys/netinet/ip_mroute.c
+index ff36ee10be09..bcf359d8cabf 100644
+--- a/sys/netinet/ip_mroute.c
++++ b/sys/netinet/ip_mroute.c
+@@ -188,7 +188,7 @@ struct mfctable {
+ 	struct timeval	pim_assert_interval;
+ };
+ 
+-VNET_DEFINE_STATIC(struct mfctable *, mfctables);
++VNET_DEFINE_STATIC(struct mfctable **, mfctables);
+ #define	V_mfctables		VNET(mfctables)
+ VNET_DEFINE_STATIC(uint32_t, nmfctables);
+ #define	V_nmfctables		VNET(nmfctables)
+@@ -420,15 +420,29 @@ mfc_alloc(void)
+ 	return rt;
+ }
+ 
++/*
++ * A table stays in place until the vnet goes away, but
++ * ip_mroute_rtnumfibs_change() replaces the array of tables under the
++ * mrouter lock and frees the old array after an epoch wait.
++ */
++static struct mfctable *
++fibmfctable(int fib)
++{
++	struct epoch_tracker et;
++	struct mfctable *mfct;
++
++	KASSERT(fib >= 0 && fib < V_nmfctables,
++	    ("%s: fib %d out of range", __func__, fib));
++	NET_EPOCH_ENTER(et);
++	mfct = V_mfctables[fib];
++	NET_EPOCH_EXIT(et);
++	return (mfct);
++}
++
+ static struct mfctable *
+ somfctable(struct socket *so)
+ {
+-	int fib;
+-
+-	fib = atomic_load_int(&so->so_fibnum);
+-	KASSERT(fib >= 0 && fib < V_nmfctables,
+-	    ("%s: so_fibnum %d out of range", __func__, fib));
+-	return (&V_mfctables[fib]);
++	return (fibmfctable(atomic_load_int(&so->so_fibnum)));
+ }
+ 
+ /*
+@@ -580,7 +594,7 @@ X_mrt_ioctl(u_long cmd, caddr_t data, int fibnum)
+ 	if (error)
+ 		return (error);
+ 
+-	mfct = &V_mfctables[fibnum];
++	mfct = fibmfctable(fibnum);
+ 	switch (cmd) {
+ 	case SIOCGETVIFCNT:
+ 		error = get_vif_cnt(mfct, (struct sioc_vif_req *)data);
+@@ -703,7 +717,7 @@ if_detached_event(void *arg __unused, struct ifnet *ifp)
+ 
+ 	count = 0;
+ 	for (int i = 0; i < V_nmfctables; i++)
+-		count += detach_ifnet(&V_mfctables[i], ifp);
++		count += detach_ifnet(V_mfctables[i], ifp);
+ 	MRW_WUNLOCK();
+ 	free_dead_bw_meters();
+ 
+@@ -753,7 +767,7 @@ ip_mrouter_init(struct socket *so, int version)
+ 	}
+ 	/* A socket routes one FIB, see X_ip_mrouter_done(). */
+ 	for (int i = 0; i < V_nmfctables; i++) {
+-		if (V_mfctables[i].router == so) {
++		if (V_mfctables[i]->router == so) {
+ 			MRW_WUNLOCK();
+ 			MRW_TEARDOWN_WUNLOCK();
+ 			return (EADDRINUSE);
+@@ -820,8 +834,8 @@ X_ip_mrouter_done(struct socket *so)
+ 	MRW_TEARDOWN_WLOCK();
+ 	mfct = NULL;
+ 	for (i = 0; i < V_nmfctables; i++) {
+-		if (V_mfctables[i].router == so) {
+-			mfct = &V_mfctables[i];
++		if (V_mfctables[i]->router == so) {
++			mfct = V_mfctables[i];
+ 			break;
+ 		}
+ 	}
+@@ -837,7 +851,7 @@ X_ip_mrouter_done(struct socket *so)
+ 	/* Keep forwarding enabled while a router remains on another FIB. */
+ 	enabled = false;
+ 	for (i = 0; i < V_nmfctables; i++) {
+-		if (V_mfctables[i].router != NULL) {
++		if (V_mfctables[i]->router != NULL) {
+ 			enabled = true;
+ 			break;
+ 		}
+@@ -1455,7 +1469,7 @@ X_ip_mforward(struct ip *ip, struct ifnet *ifp, struct mbuf *m,
+ 		return (1);
+ 	}
+ 
+-	mfct = &V_mfctables[M_GETFIB(m)];
++	mfct = V_mfctables[M_GETFIB(m)];
+ 
+ 	/*
+ 	 * BEGIN: MCAST ROUTING HOT PATH
+@@ -1682,7 +1696,7 @@ expire_upcalls_all(void *arg)
+ 	MRW_LOCK_ASSERT();
+ 
+ 	for (int i = 0; i < V_nmfctables; i++)
+-		expire_upcalls(&V_mfctables[i]);
++		expire_upcalls(V_mfctables[i]);
+ 
+ 	callout_reset(&V_expire_upcalls_ch, EXPIRE_TIMEOUT, expire_upcalls_all,
+ 	    curvnet);
+@@ -1858,7 +1872,7 @@ X_legal_vif_num(int fibnum, int vif)
+ 	if (vif < 0)
+ 		return (ret);
+ 
+-	mfct = &V_mfctables[fibnum];
++	mfct = fibmfctable(fibnum);
+ 	MRW_RLOCK();
+ 	if (vif < mfct->numvifs)
+ 		ret = 1;
+@@ -1880,7 +1894,7 @@ X_ip_mcast_src(int fibnum, int vifi)
+ 	if (vifi < 0)
+ 		return (addr);
+ 
+-	mfct = &V_mfctables[fibnum];
++	mfct = fibmfctable(fibnum);
+ 	MRW_RLOCK();
+ 	if (vifi < mfct->numvifs)
+ 		addr = mfct->viftable[vifi].v_lcl_addr.s_addr;
+@@ -2420,7 +2434,7 @@ bw_upcalls_send_all(void)
+ 	for (int i = 0; i < V_nmfctables; i++) {
+ 		struct mfctable *mfct;
+ 
+-		mfct = &V_mfctables[i];
++		mfct = V_mfctables[i];
+ 		if (mfct->router != NULL)
+ 			bw_upcalls_send(mfct);
+ 	}
+@@ -2700,7 +2714,7 @@ pim_input(struct mbuf *m, int off, int proto, void *arg __unused)
+ 	int datalen = ntohs(ip->ip_len) - iphlen;
+ 	int ip_tos;
+ 
+-	mfct = &V_mfctables[M_GETFIB(m)];
++	mfct = V_mfctables[M_GETFIB(m)];
+ 
+ 	/* Keep statistics */
+ 	PIMSTAT_INC(pims_rcv_total_msgs);
+@@ -2917,7 +2931,7 @@ sysctl_mfctable(SYSCTL_HANDLER_ARGS)
+ 
+ 	if (req->newptr)
+ 		return (EPERM);
+-	mfct = &V_mfctables[curthread->td_proc->p_fibnum];
++	mfct = fibmfctable(curthread->td_proc->p_fibnum);
+ 	if (mfct->mfchashtbl == NULL)	/* XXX unlocked */
+ 		return (0);
+ 	error = sysctl_wire_old_buffer(req, 0);
+@@ -2956,7 +2970,7 @@ sysctl_viflist(SYSCTL_HANDLER_ARGS)
+ 	if (error)
+ 		return (error);
+ 
+-	mfct = &V_mfctables[curthread->td_proc->p_fibnum];
++	mfct = fibmfctable(curthread->td_proc->p_fibnum);
+ 	MRW_RLOCK();
+ 	/* Copy out user-visible portion of vif entry. */
+ 	for (i = 0; i < MAXVIFS; i++) {
+@@ -2976,7 +2990,7 @@ SYSCTL_PROC(_net_inet_ip, OID_AUTO, viftable,
+ static void
+ ip_mroute_rtnumfibs_change(void *arg __unused, uint32_t ntables)
+ {
+-	struct mfctable *newmfctables, *oldmfctables;
++	struct mfctable **newmfctables, **oldmfctables;
+ 
+ 	KASSERT(ntables >= V_nmfctables,
+ 	    ("%s: ntables %u nmfctables %u", __func__, ntables, V_nmfctables));
+@@ -2988,17 +3002,17 @@ ip_mroute_rtnumfibs_change(void *arg __unused, uint32_t ntables)
+ 	for (int i = V_nmfctables; i < ntables; i++) {
+ 		struct mfctable *mfct;
+ 
+-		mfct = &newmfctables[i];
++		mfct = malloc(sizeof(*mfct), M_MRTABLE, M_WAITOK | M_ZERO);
+ 		mfct->nexpire = malloc(mfchashsize, M_MRTABLE,
+ 		    M_WAITOK | M_ZERO);
+ 		mfct->register_vif = VIFI_INVALID;
++		newmfctables[i] = mfct;
+ 	}
+ 
+ 	MRW_TEARDOWN_WLOCK();
+ 	MRW_WLOCK();
+ 	for (int i = 0; i < V_nmfctables; i++)
+-		memcpy(&newmfctables[i], &oldmfctables[i],
+-		    sizeof(*newmfctables));
++		newmfctables[i] = oldmfctables[i];
+ 	atomic_store_rel_ptr((uintptr_t *)&V_mfctables,
+ 	    (uintptr_t)newmfctables);
+ 	MRW_WUNLOCK();
+@@ -3038,8 +3052,9 @@ vnet_mroute_uninit(const void *unused __unused)
+ 	for (int i = 0; i < V_rt_numfibs; i++) {
+ 		struct mfctable *mfct;
+ 
+-		mfct = &V_mfctables[i];
++		mfct = V_mfctables[i];
+ 		free(mfct->nexpire, M_MRTABLE);
++		free(mfct, M_MRTABLE);
+ 	}
+ 	free(V_mfctables, M_MRTABLE);
+ }
+-- 
+2.56.1
+
+
+From 8e9479b4f46752508bd833d5eb28d77fdf8e81b8 Mon Sep 17 00:00:00 2001
+From: Olivier Cochard <olivier@FreeBSD.org>
+Date: Mon, 28 Dec 2026 08:38:41 +0100
+Subject: [PATCH 10/10] tests/ip_mroute: Add an IPv4 test with a router per FIB
+
+The test drives the router socket directly, so it does not need pimd.
+---
+ tests/sys/netinet/ip_mroute.py | 81 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 81 insertions(+)
+
+diff --git a/tests/sys/netinet/ip_mroute.py b/tests/sys/netinet/ip_mroute.py
+index 4f3fa4512409..3b1f16748aec 100644
+--- a/tests/sys/netinet/ip_mroute.py
++++ b/tests/sys/netinet/ip_mroute.py
+@@ -4,7 +4,9 @@
+ # SPDX-License-Identifier: BSD-2-Clause
+ #
+ 
++import errno
+ import pytest
++import select
+ import socket
+ import struct
+ import subprocess
+@@ -76,6 +78,39 @@ def setup_method(self, method):
+ 
+ 
+ class MRouteINETTestTemplate(MRouteTestTemplate):
++    MRT_INIT, MRT_DONE, MRT_ADD_VIF, MRT_DEL_VIF = 100, 101, 102, 103
++    IGMPMSG_NOCACHE = 1
++
++    @classmethod
++    def mrouter(cls, fib=0) -> socket.socket:
++        """Return a socket that is the multicast router of a FIB."""
++        s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_IGMP)
++        s.setsockopt(socket.SOL_SOCKET, socket.SO_SETFIB, fib)
++        s.setsockopt(socket.IPPROTO_IP, cls.MRT_INIT, 1)
++        return s
++
++    @classmethod
++    def add_vif(cls, s: socket.socket, vifi: int, addr: str):
++        # struct vifctl with a threshold of 1
++        vifctl = struct.pack("@HBBI4s4s", vifi, 0, 1, 0,
++                             socket.inet_aton(addr), bytes(4))
++        s.setsockopt(socket.IPPROTO_IP, cls.MRT_ADD_VIF, vifctl)
++
++    @classmethod
++    def nocache_upcall(cls, s: socket.socket, group: str, timeout=10) -> bool:
++        """Wait for the upcall of a packet to group with no cache entry."""
++        deadline = time.monotonic() + timeout
++        while (remaining := deadline - time.monotonic()) > 0:
++            if not select.select([s], [], [], remaining)[0]:
++                break
++            # struct igmpmsg overlays the IP header of the packet, and its
++            # zero im_mbz is the protocol of a real IGMP packet.
++            msg = s.recv(2048)
++            if (msg[8] == cls.IGMPMSG_NOCACHE and msg[9] == 0 and
++                    msg[16:20] == socket.inet_aton(group)):
++                return True
++        return False
++
+     @staticmethod
+     def run_pimd(ident: str, ifaces: list[str], rpaddr: str, group: str, fib=0):
+         conf = f"pimd-{ident}.conf"
+@@ -349,6 +384,52 @@ def test(self):
+         self.starttest(["vnet_host1", "vnet_host2", "vnet_host3", "vnet_host4"])
+         self.waittest()
+ 
++class Test1RCrissCrossINETStoppedRouter(MRouteINETCrissCrossTestTemplate):
++    """
++    Test that stopping the router of FIB 1 leaves the router of FIB 0
++    forwarding and following the destruction of its interfaces.
++    """
++
++    def vnet_host1_handler(self, vnet):
++        self.jointest(vnet)
++        for _ in range(10):
++            self.mcast_sendto(self.MULTICAST_ADDR, 12345, vnet.ifaces[0].name,
++                              b"Hello, Multicast on FIB 0!")
++            time.sleep(0.5)
++        self.donetest()
++
++    def vnet_host2_handler(self, vnet):
++        self.jointest(vnet)
++        self.donetest()
++
++    vnet_host3_handler = vnet_host2_handler
++    vnet_host4_handler = vnet_host2_handler
++
++    @pytest.mark.require_user("root")
++    def test(self):
++        lo = subprocess.run(["ifconfig", "lo", "create"], capture_output=True,
++                            text=True, check=True).stdout.strip()
++        subprocess.run(["ifconfig", lo, "inet", "192.168.10.1/32"], check=True)
++        mrouter0 = self.mrouter(fib=0)
++        self.add_vif(mrouter0, 0, "192.168.1.1")
++        self.add_vif(mrouter0, 1, "192.168.10.1")
++        mrouter1 = self.mrouter(fib=1)
++        mrouter1.setsockopt(socket.IPPROTO_IP, self.MRT_DONE, 0)
++
++        self.starttest(["vnet_host1", "vnet_host2", "vnet_host3",
++                        "vnet_host4"])
++        assert self.nocache_upcall(mrouter0, self.MULTICAST_ADDR)
++        self.waittest()
++
++        subprocess.run(["ifconfig", lo, "destroy"], check=True)
++        # The interface detach handler deleted vif 1.
++        with pytest.raises(OSError) as e:
++            mrouter0.setsockopt(socket.IPPROTO_IP, self.MRT_DEL_VIF,
++                                struct.pack("@H", 1))
++        assert e.value.errno == errno.EINVAL
++        mrouter0.setsockopt(socket.IPPROTO_IP, self.MRT_DONE, 0)
++
++
+ class Test1RBasicINET6(MRouteINET6TestTemplate):
+     """Basic multicast routing setup with 2 hosts connected via a router."""
+ 
+-- 
+2.56.1
+

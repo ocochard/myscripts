@@ -1,0 +1,11 @@
+--- a/sys/netinet/ip_mroute.c	2026-12-28 15:18:15.523370000 +0100
++++ b/sys/netinet/ip_mroute.c	2026-12-28 15:18:15.620004000 +0100
+@@ -466,6 +466,8 @@
+ 	mfct = somfctable(so);
+ 	if (so != mfct->router && sopt->sopt_name != MRT_INIT)
+ 		return EPERM;
++	if (sopt->sopt_name == MRT_ADD_VIF)
++		pause("mrinj", hz);
+ 
+ 	error = 0;
+ 	switch (sopt->sopt_name) {

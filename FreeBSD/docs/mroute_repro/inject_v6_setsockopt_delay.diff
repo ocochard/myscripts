@@ -1,0 +1,12 @@
+--- a/sys/netinet6/ip6_mroute.c	2026-12-28 15:18:15.518872000 +0100
++++ b/sys/netinet6/ip6_mroute.c	2026-12-28 15:18:15.572823000 +0100
+@@ -432,6 +432,9 @@
+ 	mfct = somfctable(so);
+ 	if (so != mfct->router && sopt->sopt_name != MRT6_INIT)
+ 		return (EPERM);
++	if (sopt->sopt_name == MRT6_ADD_MIF || sopt->sopt_name == MRT6_ADD_MFC ||
++	    sopt->sopt_name == MRT6_PIM)
++		pause("mrinj", hz);
+ 
+ 	switch (sopt->sopt_name) {
+ 	case MRT6_INIT:
