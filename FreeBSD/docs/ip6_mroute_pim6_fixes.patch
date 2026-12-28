@@ -1362,18 +1362,19 @@ index 0c097842c585..7c7ae8673919 100644
 2.56.1
 
 
-From 3f0ef4ea67b493953d3f1a09d72ea30472c72093 Mon Sep 17 00:00:00 2001
+From 5f236e46f6448b7637de8edacf9ac6dc2b1599a1 Mon Sep 17 00:00:00 2001
 From: Olivier Cochard <olivier@FreeBSD.org>
 Date: Mon, 28 Dec 2026 08:38:41 +0100
-Subject: [PATCH 15/15] tests/ip_mroute: Add mif, FIB and checksum tests
+Subject: [PATCH 15/15] tests/ip_mroute: Add mif, FIB, checksum and Register
+ tests
 
 ip6_mrouted gets a command mode on stdin, so that a test can change mifs
 and MRT6_PIM while it routes, and checks the UDP checksum of packets
 sent up through a register mif.
 ---
- tests/sys/netinet/ip6_mrouted.c | 232 +++++++++++++++++++++++---
- tests/sys/netinet/ip_mroute.py  | 282 ++++++++++++++++++++++++++++++++
- 2 files changed, 489 insertions(+), 25 deletions(-)
+ tests/sys/netinet/ip6_mrouted.c | 232 ++++++++++++++++++---
+ tests/sys/netinet/ip_mroute.py  | 359 ++++++++++++++++++++++++++++++++
+ 2 files changed, 566 insertions(+), 25 deletions(-)
 
 diff --git a/tests/sys/netinet/ip6_mrouted.c b/tests/sys/netinet/ip6_mrouted.c
 index f3df8330df10..43eeb893d262 100644
@@ -1707,7 +1708,7 @@ index f3df8330df10..43eeb893d262 100644
  	return (0);
  }
 diff --git a/tests/sys/netinet/ip_mroute.py b/tests/sys/netinet/ip_mroute.py
-index 4f3fa4512409..c34cc61c43de 100644
+index 4f3fa4512409..633bde8913b1 100644
 --- a/tests/sys/netinet/ip_mroute.py
 +++ b/tests/sys/netinet/ip_mroute.py
 @@ -4,7 +4,11 @@
@@ -1722,7 +1723,7 @@ index 4f3fa4512409..c34cc61c43de 100644
  import socket
  import struct
  import subprocess
-@@ -14,6 +18,41 @@
+@@ -14,6 +18,48 @@
  from atf_python.sys.net.vnet import VnetTestTemplate
  
  
@@ -1753,6 +1754,13 @@ index 4f3fa4512409..c34cc61c43de 100644
 +            if not answer.startswith(("upcall", "msgtype", "wholepkt")):
 +                return answer
 +
++    def upcall(self, dst: str, timeout=10) -> str:
++        """Return the next upcall line about a packet to dst."""
++        while True:
++            line = self.readline(timeout)
++            if line.startswith("msgtype") and line.endswith(f"dst={dst}"):
++                return line
++
 +    def wholepkt(self, timeout=10) -> str:
 +        """Return the next line about a packet sent up by a register mif."""
 +        while True:
@@ -1764,7 +1772,7 @@ index 4f3fa4512409..c34cc61c43de 100644
  class MRouteTestTemplate(VnetTestTemplate):
      """
      Helper class for multicast routing tests.  Test classes should inherit from this one.
-@@ -122,6 +161,23 @@ def run_ip6_mrouted(ident: str, ifaces: list[str], fib=0):
+@@ -122,6 +168,23 @@ def run_ip6_mrouted(ident: str, ifaces: list[str], fib=0):
          return subprocess.Popen(cmd.split(), stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL)
  
@@ -1788,7 +1796,7 @@ index 4f3fa4512409..c34cc61c43de 100644
      @staticmethod
      def mcast_join(addr: str, port: int, iface: str):
          s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
-@@ -547,3 +603,229 @@ def vnet_host4_handler(self, vnet):
+@@ -547,3 +610,299 @@ def vnet_host4_handler(self, vnet):
      def test(self):
          self.starttest(["vnet_host1", "vnet_host2", "vnet_host3", "vnet_host4"])
          self.waittest()
@@ -1851,6 +1859,76 @@ index 4f3fa4512409..c34cc61c43de 100644
 +
 +        self.starttest(["vnet_host1", "vnet_host2"])
 +        self.waittest()
++
++
++class Test1RRegisterINET6(MRouteINET6TestTemplate):
++    """
++    Receive a PIM Register: the router forwards the packet it carries as if
++    it arrived on the register mif.
++    """
++
++    TOPOLOGY = Test1RBasicINET6.TOPOLOGY
++    ROUTER = "2001:db8:0:1::1"
++    HOST = "2001:db8:0:1::2"
++    SOURCE = "2001:db8:0:9::5"
++    GROUP = "ff05::1:2"
++
++    @staticmethod
++    def cksum(data: bytes) -> int:
++        if len(data) % 2:
++            data += b"\0"
++        s = sum(struct.unpack(f"!{len(data) // 2}H", data))
++        while s >> 16:
++            s = (s & 0xffff) + (s >> 16)
++        return ~s & 0xffff
++
++    @classmethod
++    def pseudo(cls, src: str, dst: str, length: int, nxt: int) -> bytes:
++        return (socket.inet_pton(socket.AF_INET6, src) +
++                socket.inet_pton(socket.AF_INET6, dst) +
++                struct.pack("!IxxxB", length, nxt))
++
++    @classmethod
++    def register(cls) -> bytes:
++        payload = b"Hello, Register!"
++        udp = struct.pack("!HHHH", 12345, 12345, 8 + len(payload), 0) + payload
++        csum = cls.cksum(cls.pseudo(cls.SOURCE, cls.GROUP, len(udp), 17) + udp)
++        udp = udp[:6] + struct.pack("!H", csum) + udp[8:]
++        inner = (struct.pack("!IHBB", 6 << 28, len(udp), 17, 64) +
++                 socket.inet_pton(socket.AF_INET6, cls.SOURCE) +
++                 socket.inet_pton(socket.AF_INET6, cls.GROUP) + udp)
++        # PIM version 2, type Register, then the Register flags. The
++        # checksum of a Register covers its first 8 bytes only.
++        hdr = struct.pack("!BBHI", 0x21, 0, 0, 0)
++        csum = cls.cksum(cls.pseudo(cls.HOST, cls.ROUTER, len(hdr), 103) + hdr)
++        return hdr[:2] + struct.pack("!H", csum) + hdr[4:] + inner
++
++    def vnet_host1_handler(self, vnet):
++        self.jointest(vnet)
++        s = socket.socket(socket.AF_INET6, socket.SOCK_RAW, 103)
++        s.bind((self.HOST, 0))
++        s.sendto(self.register(), (self.ROUTER, 0))
++        s.close()
++        self.donetest()
++
++    def vnet_host2_handler(self, vnet):
++        self.jointest(vnet)
++        self.donetest()
++
++    @pytest.mark.require_user("root")
++    def test(self):
++        if1, if2 = (self.vnet.iface_alias_map[i].name for i in ["if1", "if2"])
++        mrouted = self.run_ip6_mrouted_cmd()
++        assert mrouted.cmd("addreg 0") == "ok"
++        assert mrouted.cmd(f"add 1 {if1}") == "ok"
++        assert mrouted.cmd(f"add 2 {if2}") == "ok"
++
++        self.starttest(["vnet_host1", "vnet_host2"])
++        self.waittest()
++        # A NOCACHE upcall for the inner packet, from the register mif.
++        assert (mrouted.upcall(self.GROUP) ==
++                f"msgtype=1 mif=0 src={self.SOURCE} dst={self.GROUP}")
++        assert mrouted.cmd("done") == "ok"
 +
 +
 +class Test1RCrissCrossINET6StoppedRouter(Test1RCrissCrossINET6MissingRouter):

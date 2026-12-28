@@ -124,10 +124,25 @@ command mode on stdin (`add`, `addreg`, `del`, `pim`, `getpim`, `done`).
 
 **Register received with no register ifnet.** A new table is zeroed, so its
 `register_mif` was 0 instead of -1 ("none"). `add_m6if()` then believed the
-register interface already existed and gave the mif a NULL `ifnet`. The first
-Register received panicked in `if_getindex()` called from `pim6_input()`. In
-the test, `addreg 2` returned `ok` but `register_mif0` did not exist:
-`assert self.iface_flags("register_mif0") is not None` failed.
+register interface already existed and gave the mif a NULL `ifnet`. In the
+test, `addreg 2` returned `ok` but `register_mif0` did not exist:
+`assert self.iface_flags("register_mif0") is not None` failed. The first
+Register received then hands that NULL `ifnet` to `if_simloop()`.
+`Test1RRegisterINET6` sends one Register from a host; on main 968519d9fbcd
+(module kernel with INVARIANTS):
+
+```
+panic: netisr_queue_src:1085 rcvif == NULL: m=0xfffff8011cca4600
+netisr_queue_src() at netisr_queue_src+0x111
+if_simloop() at if_simloop+0x133
+pim6_input() at pim6_input+0x218
+encap_input() at encap_input+0xf6
+encap6_input() at encap6_input+0x26
+ip6_input() at ip6_input+0xbf0
+```
+
+Without INVARIANTS the `KASSERT` is gone and the NULL pointer is used later
+on the netisr path; that kernel was not run.
 
 **Removing the register mif.** `del_m6if_locked()` called `if_detach()` with
 the MIF6 lock held. `if_detach()` ran our departure handler, which took the
@@ -225,7 +240,7 @@ The commits, oldest first. Each one fixes one bug.
 | Check under the lock that the socket is still the router | each handler rechecks `mfct->router == so` under MIF6 or MFC6 |
 | Find the table of a router socket by the socket | `X_ip6_mrouter_done()` searches all tables; `MRT6_INIT` refuses a socket that already routes a FIB |
 | Keep the tables in place when the number of FIBs grows | an array of pointers to tables, as `grow_rtables()` does for route tables |
-| tests/ip_mroute: Add mif, FIB and checksum tests | 10 IPv6 tests, `ip6_mrouted -c` |
+| tests/ip_mroute: Add mif, FIB, checksum and Register tests | 11 IPv6 tests, `ip6_mrouted -c` |
 
 The core of the last kernel fix, the pattern used by
 `sys/net/route/route_tables.c:grow_rtables()`:
@@ -283,5 +298,8 @@ fibmfctable(int fib)
 | branch tip, MRTEST kernel | all IPv6 tests pass, no WITNESS warning |
 | branch with the fault injection, before and after each race fix | table in section 2.5 |
 | rebased tip 3f0ef4ea67b4, module kernel (`kldload ip6_mroute`) | all 10 IPv6 tests pass; fibgrow, fibmove and stale reproducers pass; dmesg clean |
+| tip 5f236e46f644 (same kernel code, Register test added), module kernel | all 11 IPv6 tests pass, `Test1RRegisterINET6` gets `msgtype=1 mif=0 src=2001:db8:0:9::5 dst=ff05::1:2`; dmesg clean |
+| main 968519d9fbcd, module kernel, `Test1RRegisterINET6` | panic in `if_simloop()` from `pim6_input()`, section 2.1 |
+| Register received on a kernel without INVARIANTS | untested |
 | IPv4 tests that need pimd | skipped (pimd not installed in the VM) |
 | real hardware, other architectures | untested |
