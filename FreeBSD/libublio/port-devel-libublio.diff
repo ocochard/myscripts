@@ -12,20 +12,21 @@ index 8ba2392..8d71261 100644
  
 diff --git a/devel/libublio/files/patch-ublio.c b/devel/libublio/files/patch-ublio.c
 new file mode 100644
-index 0000000..5c45eb4
+index 0000000..baff8f1
 --- /dev/null
 +++ b/devel/libublio/files/patch-ublio.c
-@@ -0,0 +1,364 @@
-+--- ublio.c.orig	2026-12-29 20:36:56 UTC
+@@ -0,0 +1,365 @@
++--- ublio.c.orig	2026-12-29 20:52:24 UTC
 ++++ ublio.c
-+@@ -78,6 +78,15 @@ struct ublio_cache {
++@@ -78,6 +78,16 @@ struct ublio_cache {
 + 	RB_ENTRY(ublio_cache) uc_rnode;
 + 	RB_ENTRY(ublio_cache) uc_cnode;
 + 	LIST_ENTRY(ublio_cache) uc_dirty_link;
 ++	/*
-++	 * Bytes [uc_lo, uc_hi) of a block which has been written only partly:
-++	 * the rest of uc_buf is garbage. Not empty only if the entry is dirty
-++	 * and not valid.
+++	 * If only part of the block has been written so far, uc_buf holds that
+++	 * new data from byte uc_lo up to, but not including, byte uc_hi. The
+++	 * other bytes have not been read from the device yet and must not be
+++	 * used. In all other cases, uc_lo and uc_hi are both 0.
 ++	 */
 ++	size_t uc_lo;
 ++	size_t uc_hi;
@@ -34,7 +35,7 @@ index 0000000..5c45eb4
 + 	uint8_t uc_dirty:1;
 + 	uint8_t uc_valid:1;
 + };
-+@@ -151,7 +160,8 @@ ublio_open(struct ublio_param *up)
++@@ -151,7 +161,8 @@ ublio_open(struct ublio_param *up)
 + 	int cachesize    = up->up_items * sizeof(struct ublio_cache);
 + 	int iovsize      = IOVITEMS(up) * sizeof(struct iovec);
 + 	int metasize     = IOVITEMS(up) * sizeof(*ufh->uf_iometa);
@@ -44,7 +45,7 @@ index 0000000..5c45eb4
 + #if ONE_MALLOC
 + 	int cachebufsize = up->up_items * up->up_blocksize;
 + 	char *buf;
-+@@ -199,6 +209,9 @@ ublio_open(struct ublio_param *up)
++@@ -199,6 +210,9 @@ ublio_open(struct ublio_param *up)
 + 		(ufh->uf_cache + i)->uc_idx = i;
 + 		(ufh->uf_cache + i)->uc_dirty = 0;
 + 		(ufh->uf_cache + i)->uc_valid = 1;
@@ -54,7 +55,7 @@ index 0000000..5c45eb4
 + 		(ufh->uf_cache + i)->uc_buf =
 + 		  buf + cachesize + i * up->up_blocksize;
 + 		RB_INSERT(ublio_recycle_tree, &ufh->uf_rroot,
-+@@ -219,6 +232,7 @@ ublio_open(struct ublio_param *up)
++@@ -219,6 +233,7 @@ ublio_open(struct ublio_param *up)
 + 		(ufh->uf_cache + i)->uc_idx = i;
 + 		(ufh->uf_cache + i)->uc_dirty = 0;
 + 		(ufh->uf_cache + i)->uc_valid = 1;
@@ -62,7 +63,7 @@ index 0000000..5c45eb4
 + 		UFH_ALLOC((ufh->uf_cache + i)->uc_buf, up->up_blocksize);
 + 		RB_INSERT(ublio_recycle_tree, &ufh->uf_rroot,
 + 		          ufh->uf_cache + i);
-+@@ -385,20 +399,71 @@ static inline int
++@@ -385,20 +400,71 @@ static inline int
 + }
 + 
 + static inline int
@@ -137,7 +138,7 @@ index 0000000..5c45eb4
 + #define MOD(x) ((x) % u_blocksize(ufh))
 + #define NEGMOD(x) MOD((u_blocksize(ufh) - MOD(x)))
 + #define FLOOR(x) ((x) - MOD(x))
-+@@ -512,6 +577,7 @@ ublio_pio(ublio_filehandle_t ufh, void *buf, size_t co
++@@ -512,6 +578,7 @@ ublio_pio(ublio_filehandle_t ufh, void *buf, size_t co
 + 			RB_REMOVE(ublio_cache_tree, &ufh->uf_croot, xubc); 
 + 			xubc->uc_off = xoff;
 + 			xubc->uc_valid = 0;
@@ -145,7 +146,7 @@ index 0000000..5c45eb4
 + 			RB_INSERT(ublio_cache_tree, &ufh->uf_croot, xubc); 
 + 
 + 			touch_cache(ufh, xubc);
-+@@ -539,8 +605,10 @@ ublio_pio(ublio_filehandle_t ufh, void *buf, size_t co
++@@ -539,8 +606,10 @@ ublio_pio(ublio_filehandle_t ufh, void *buf, size_t co
 + 				PUSH_IOV(xf, u_blocksize(ufh), BLK_FRAG);
 + 				ASSERT(ufh->uf_iovs->iov_base == ufh->uf_fragments);
 + 				bot += u_blocksize(ufh);
@@ -157,7 +158,7 @@ index 0000000..5c45eb4
 + 
 + 			if (curr_off == boff + count)
 + 				top = FLOOR(top);
-+@@ -567,7 +635,7 @@ ublio_pio(ublio_filehandle_t ufh, void *buf, size_t co
++@@ -567,7 +636,7 @@ ublio_pio(ublio_filehandle_t ufh, void *buf, size_t co
 + 			 * reads/writes)
 + 			 */
 + 			ASSERT(SHORT_OCCURED(ufh) || ubc->uc_valid);
@@ -166,7 +167,7 @@ index 0000000..5c45eb4
 + 			         ubc - ufh->uf_cache);
 + 
 + 			last_off = ubc->uc_off + u_blocksize(ufh);
-+@@ -605,10 +673,19 @@ ublio_block_pread(ublio_filehandle_t ufh, ub_items_t i
++@@ -605,10 +674,19 @@ ublio_block_pread(ublio_filehandle_t ufh, ub_items_t i
 + ublio_block_pread(ublio_filehandle_t ufh, ub_items_t icnt, void *buf,
 +                   size_t count, off_t off)
 + {
@@ -189,7 +190,7 @@ index 0000000..5c45eb4
 + 		ub_items_t i;
 + 		off_t xoff = -1;
 + 
-+@@ -634,10 +711,13 @@ memcpy(buf + MAX(0, CENTRY(i)->uc_off - off),		\
++@@ -634,10 +712,13 @@ memcpy(buf + MAX(0, CENTRY(i)->uc_off - off),		\
 + 		while (i0 < icnt && ufh->uf_iometa[i0] >= 0 &&
 + 		       CENTRY(i0)->uc_valid) {
 + 			transferitem(i0);
@@ -205,7 +206,7 @@ index 0000000..5c45eb4
 + 			break;
 + 
 + 		i1 = i0;
-+@@ -667,24 +747,26 @@ memcpy(buf + MAX(0, CENTRY(i)->uc_off - off),		\
++@@ -667,24 +748,26 @@ memcpy(buf + MAX(0, CENTRY(i)->uc_off - off),		\
 + 			xoff = CENTRY(i0)->uc_off;
 + 		/* read! */
 + 		pres = u_preadv(ufh, ufh->uf_iovs + i0, i1 - i0, xoff);
@@ -246,7 +247,7 @@ index 0000000..5c45eb4
 + #undef transferitem
 + 		}
 + 
-+@@ -698,16 +780,32 @@ memcpy(buf + MAX(0, CENTRY(i)->uc_off - off),		\
++@@ -698,16 +781,32 @@ memcpy(buf + MAX(0, CENTRY(i)->uc_off - off),		\
 + 		       MIN(u_blocksize(ufh) - MOD(off), count));
 + 	}
 + 	if (icnt > 1 && ufh->uf_iometa[icnt - 1] == BLK_FRAG &&
@@ -281,7 +282,7 @@ index 0000000..5c45eb4
 +  * Backend for writing
 +  */
 + static ssize_t
-+@@ -716,6 +814,9 @@ ublio_block_pwrite(ublio_filehandle_t ufh, ub_items_t 
++@@ -716,6 +815,9 @@ ublio_block_pwrite(ublio_filehandle_t ufh, ub_items_t 
 + {
 + 	ub_items_t i = 0, low = 0, hi = icnt;
 + 	ssize_t res = 0, pres = 0, xpres;
@@ -291,7 +292,7 @@ index 0000000..5c45eb4
 + 
 + 	/*
 + 	 * XXX We treat edges in a distinguished way. This implies
-+@@ -727,8 +828,8 @@ ublio_block_pwrite(ublio_filehandle_t ufh, ub_items_t 
++@@ -727,8 +829,8 @@ ublio_block_pwrite(ublio_filehandle_t ufh, ub_items_t 
 + 
 + 	/* read data on edges if necessary */
 + 
@@ -302,7 +303,7 @@ index 0000000..5c45eb4
 + 		MARK_SHORT(ufh);	\
 + 		return MIN(pres, 0);	\
 + 	}
-+@@ -737,19 +838,24 @@ ublio_block_pwrite(ublio_filehandle_t ufh, ub_items_t 
++@@ -737,19 +839,24 @@ ublio_block_pwrite(ublio_filehandle_t ufh, ub_items_t 
 + 		pres = u_pread(ufh, ufh->uf_fragments, u_blocksize(ufh),
 + 		               FLOOR(off));
 + 
@@ -330,7 +331,7 @@ index 0000000..5c45eb4
 + 	}
 + 	if (MOD(off) + count <= u_blocksize(ufh))
 + 		goto done_with_tailread;
-+@@ -763,7 +869,8 @@ ublio_block_pwrite(ublio_filehandle_t ufh, ub_items_t 
++@@ -763,7 +870,8 @@ ublio_block_pwrite(ublio_filehandle_t ufh, ub_items_t 
 + 		               u_blocksize(ufh),
 + 		               FLOOR(off + count));
 + 
@@ -340,7 +341,7 @@ index 0000000..5c45eb4
 + 
 + 		ASSERT(count > MOD(off + count));
 + 		memcpy(ufh->uf_fragments +
-+@@ -771,12 +878,16 @@ ublio_block_pwrite(ublio_filehandle_t ufh, ub_items_t 
++@@ -771,12 +879,16 @@ ublio_block_pwrite(ublio_filehandle_t ufh, ub_items_t 
 + 		       buf + count - MOD(off + count),
 + 		       MOD(off + count));
 + 	}
@@ -359,7 +360,7 @@ index 0000000..5c45eb4
 + 	}
 + #undef RETURN_ON_SHORT_READ
 + 
-+@@ -912,6 +1023,20 @@ done_with_tailread:
++@@ -912,6 +1024,20 @@ done_with_tailread:
 + 			memcpy(CENTRY(i)->uc_buf + fbot,
 + 			       buf + (CENTRY(i)->uc_off - off) + fbot,
 + 			       u_blocksize(ufh) - fbot - ftop);

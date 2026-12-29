@@ -13,7 +13,10 @@ Bugs fixed:
   written around the caller's data.
 - If the device size is not a multiple of the block size, the last, short block
   cannot be read or written. exfat-fuse then fails with EIO at the end of the
-  volume.
+  volume. With ntfs-3g, `mkntfs` hangs at "Creating backup boot sector" and
+  filling the volume fails: likely
+  [PR 206978](https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=206978), open
+  since 2016. Both work with the patch.
 
 Improvement: a partial write to an uncached block no longer reads the block at
 once. The written range is tracked, and the block is read only if a write leaves

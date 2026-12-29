@@ -1,6 +1,6 @@
 --- ublio.c.orig
 +++ ublio.c
-@@ -85,6 +85,8 @@
+@@ -86,6 +86,8 @@
  	 */
  	size_t uc_lo;
  	size_t uc_hi;
@@ -9,7 +9,7 @@
  	uint8_t uc_dirty:1;
  	uint8_t uc_valid:1;
  };
-@@ -209,6 +211,7 @@
+@@ -210,6 +212,7 @@
  		(ufh->uf_cache + i)->uc_valid = 1;
  		(ufh->uf_cache + i)->uc_lo = 0;
  		(ufh->uf_cache + i)->uc_hi = 0;
@@ -17,7 +17,7 @@
  		(ufh->uf_cache + i)->uc_buf =
  		  buf + cachesize + i * up->up_blocksize;
  		RB_INSERT(ublio_recycle_tree, &ufh->uf_rroot,
-@@ -229,6 +232,7 @@
+@@ -230,6 +233,7 @@
  		(ufh->uf_cache + i)->uc_idx = i;
  		(ufh->uf_cache + i)->uc_dirty = 0;
  		(ufh->uf_cache + i)->uc_valid = 1;
@@ -25,7 +25,7 @@
  		UFH_ALLOC((ufh->uf_cache + i)->uc_buf, up->up_blocksize);
  		RB_INSERT(ublio_recycle_tree, &ufh->uf_rroot,
  		          ufh->uf_cache + i);
-@@ -400,12 +404,8 @@
+@@ -401,12 +405,8 @@
  	return ubc->uc_hi > ubc->uc_lo;
  }
  
@@ -40,7 +40,7 @@
  complete_cache(ublio_filehandle_t ufh, struct ublio_cache *ubc)
  {
  	char *scratch = ufh->uf_fragments + 2 * u_blocksize(ufh);
-@@ -422,34 +422,30 @@
+@@ -423,34 +423,30 @@
  	memcpy(ubc->uc_buf, scratch, ubc->uc_lo);
  	memcpy(ubc->uc_buf + ubc->uc_hi, scratch + ubc->uc_hi,
  	       res - ubc->uc_hi);
@@ -89,7 +89,7 @@
  	res = u_pwrite(ufh, ubc->uc_buf + bot, len, ubc->uc_off + bot);
  	if (res >= 0) {
  		adj_dirty(ufh, ubc, 0);
-@@ -458,14 +454,11 @@
+@@ -459,14 +455,11 @@
  	return res;
  }
  
@@ -106,7 +106,7 @@
  		return 0;
  	return sync_cache(ufh, ubc) < 0 ? -1 : 0;
  }
-@@ -584,6 +577,7 @@
+@@ -585,6 +578,7 @@
  			RB_REMOVE(ublio_cache_tree, &ufh->uf_croot, xubc); 
  			xubc->uc_off = xoff;
  			xubc->uc_valid = 0;
@@ -114,7 +114,7 @@
  			RB_INSERT(ublio_cache_tree, &ufh->uf_croot, xubc); 
  
  			touch_cache(ufh, xubc);
-@@ -641,7 +635,7 @@
+@@ -642,7 +636,7 @@
  			 * reads/writes)
  			 */
  			ASSERT(SHORT_OCCURED(ufh) || ubc->uc_valid);
@@ -123,7 +123,7 @@
  			         ubc - ufh->uf_cache);
  
  			last_off = ubc->uc_off + u_blocksize(ufh);
-@@ -680,7 +674,8 @@
+@@ -681,7 +675,8 @@
                    size_t count, off_t off)
  {
  	ub_items_t i0, i1;
@@ -133,7 +133,7 @@
  
  	/* the read below would overwrite the data of partly written entries */
  	for (i0 = 0; i0 < icnt; i0++) {
-@@ -690,7 +685,7 @@
+@@ -691,7 +686,7 @@
  	}
  
  	i0 = 0;
@@ -142,7 +142,7 @@
  		ub_items_t i;
  		off_t xoff = -1;
  
-@@ -716,10 +711,13 @@
+@@ -717,10 +712,13 @@
  		while (i0 < icnt && ufh->uf_iometa[i0] >= 0 &&
  		       CENTRY(i0)->uc_valid) {
  			transferitem(i0);
@@ -158,7 +158,7 @@
  			break;
  
  		i1 = i0;
-@@ -749,24 +747,26 @@
+@@ -750,24 +748,26 @@
  			xoff = CENTRY(i0)->uc_off;
  		/* read! */
  		pres = u_preadv(ufh, ufh->uf_iovs + i0, i1 - i0, xoff);
@@ -200,7 +200,7 @@
  #undef transferitem
  		}
  
-@@ -780,10 +780,10 @@
+@@ -781,10 +781,10 @@
  		       MIN(u_blocksize(ufh) - MOD(off), count));
  	}
  	if (icnt > 1 && ufh->uf_iometa[icnt - 1] == BLK_FRAG &&
@@ -213,7 +213,7 @@
  	}
  
  	return res;
-@@ -793,14 +793,16 @@
+@@ -794,14 +794,16 @@
   * Prepare a cache entry for getting bytes [bot, top) of its block overwritten.
   * Reading the block is put off as long as the written part stays contiguous,
   * so that filling up a block with small sequential writes needs no read.
@@ -233,7 +233,7 @@
  }
  
  /*
-@@ -812,6 +814,9 @@
+@@ -813,6 +815,9 @@
  {
  	ub_items_t i = 0, low = 0, hi = icnt;
  	ssize_t res = 0, pres = 0, xpres;
@@ -243,7 +243,7 @@
  
  	/*
  	 * XXX We treat edges in a distinguished way. This implies
-@@ -823,8 +828,8 @@
+@@ -824,8 +829,8 @@
  
  	/* read data on edges if necessary */
  
@@ -254,7 +254,7 @@
  		MARK_SHORT(ufh);	\
  		return MIN(pres, 0);	\
  	}
-@@ -833,23 +838,24 @@
+@@ -834,23 +839,24 @@
  		pres = u_pread(ufh, ufh->uf_fragments, u_blocksize(ufh),
  		               FLOOR(off));
  
@@ -285,7 +285,7 @@
  	}
  	if (MOD(off) + count <= u_blocksize(ufh))
  		goto done_with_tailread;
-@@ -863,7 +869,8 @@
+@@ -864,7 +870,8 @@
  		               u_blocksize(ufh),
  		               FLOOR(off + count));
  
@@ -295,7 +295,7 @@
  
  		ASSERT(count > MOD(off + count));
  		memcpy(ufh->uf_fragments +
-@@ -871,16 +878,16 @@
+@@ -872,16 +879,16 @@
  		       buf + count - MOD(off + count),
  		       MOD(off + count));
  	}

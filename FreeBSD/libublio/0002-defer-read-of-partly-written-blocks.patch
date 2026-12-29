@@ -1,20 +1,21 @@
 --- ublio.c.orig
 +++ ublio.c
-@@ -78,6 +78,13 @@
+@@ -78,6 +78,14 @@
  	RB_ENTRY(ublio_cache) uc_rnode;
  	RB_ENTRY(ublio_cache) uc_cnode;
  	LIST_ENTRY(ublio_cache) uc_dirty_link;
 +	/*
-+	 * Bytes [uc_lo, uc_hi) of a block which has been written only partly:
-+	 * the rest of uc_buf is garbage. Not empty only if the entry is dirty
-+	 * and not valid.
++	 * If only part of the block has been written so far, uc_buf holds that
++	 * new data from byte uc_lo up to, but not including, byte uc_hi. The
++	 * other bytes have not been read from the device yet and must not be
++	 * used. In all other cases, uc_lo and uc_hi are both 0.
 +	 */
 +	size_t uc_lo;
 +	size_t uc_hi;
  	uint8_t uc_dirty:1;
  	uint8_t uc_valid:1;
  };
-@@ -151,7 +158,8 @@
+@@ -151,7 +159,8 @@
  	int cachesize    = up->up_items * sizeof(struct ublio_cache);
  	int iovsize      = IOVITEMS(up) * sizeof(struct iovec);
  	int metasize     = IOVITEMS(up) * sizeof(*ufh->uf_iometa);
@@ -24,7 +25,7 @@
  #if ONE_MALLOC
  	int cachebufsize = up->up_items * up->up_blocksize;
  	char *buf;
-@@ -199,6 +207,8 @@
+@@ -199,6 +208,8 @@
  		(ufh->uf_cache + i)->uc_idx = i;
  		(ufh->uf_cache + i)->uc_dirty = 0;
  		(ufh->uf_cache + i)->uc_valid = 1;
@@ -33,7 +34,7 @@
  		(ufh->uf_cache + i)->uc_buf =
  		  buf + cachesize + i * up->up_blocksize;
  		RB_INSERT(ublio_recycle_tree, &ufh->uf_rroot,
-@@ -385,20 +395,82 @@
+@@ -385,20 +396,82 @@
  }
  
  static inline int
@@ -119,7 +120,7 @@
  #define MOD(x) ((x) % u_blocksize(ufh))
  #define NEGMOD(x) MOD((u_blocksize(ufh) - MOD(x)))
  #define FLOOR(x) ((x) - MOD(x))
-@@ -607,9 +679,17 @@
+@@ -607,9 +680,17 @@
  ublio_block_pread(ublio_filehandle_t ufh, ub_items_t icnt, void *buf,
                    size_t count, off_t off)
  {
@@ -138,13 +139,10 @@
  	for (;;) {
  		ub_items_t i;
  		off_t xoff = -1;
-@@ -707,6 +787,20 @@
- 	}
+@@ -710,6 +791,20 @@
+ }
  
- 	return res;
-+}
-+
-+/*
+ /*
 + * Prepare a cache entry for getting bytes [bot, top) of its block overwritten.
 + * Reading the block is put off as long as the written part stays contiguous,
 + * so that filling up a block with small sequential writes needs no read.
@@ -156,10 +154,13 @@
 +	if (! is_partial(ubc) || (bot <= ubc->uc_hi && top >= ubc->uc_lo))
 +		return 0;
 +	return settle_cache(ufh, ubc);
- }
- 
- /*
-@@ -745,7 +839,11 @@
++}
++
++/*
+  * Backend for writing
+  */
+ static ssize_t
+@@ -745,7 +840,11 @@
  		       MIN(u_blocksize(ufh) - MOD(off), count));
  
  	}
@@ -172,7 +173,7 @@
  	    (CENTRY(0)->uc_off < off ||
  	     off + count < CENTRY(0)->uc_off + u_blocksize(ufh))) {
  		ASSERT(ufh->uf_iovs->iov_base == CENTRY(0)->uc_buf);
-@@ -773,7 +871,11 @@
+@@ -773,7 +872,11 @@
  		       buf + count - MOD(off + count),
  		       MOD(off + count));
  	}
@@ -185,7 +186,7 @@
  	    CENTRY(i)->uc_off + u_blocksize(ufh) > off + count) {
  		ASSERT(ufh->uf_iovs[i].iov_base == CENTRY(i)->uc_buf);
  		pres = u_preadv(ufh, ufh->uf_iovs + i, 1, CENTRY(i)->uc_off);
-@@ -914,6 +1016,20 @@
+@@ -914,6 +1017,20 @@
  			memcpy(CENTRY(i)->uc_buf + fbot,
  			       buf + (CENTRY(i)->uc_off - off) + fbot,
  			       u_blocksize(ufh) - fbot - ftop);
