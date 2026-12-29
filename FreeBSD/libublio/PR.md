@@ -1,6 +1,6 @@
-# PR 1: devel/libublio (maintainer: mandree@)
+# PR 1: devel/libublio (maintainer: mandree@), [PR 302697](https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=302697)
 
-**Title:** devel/libublio: fix two data corruption bugs, avoid needless reads on sequential writes
+**Title:** devel/libublio: fix three data corruption bugs, avoid needless reads on sequential writes
 
 **Attach:** `port-devel-libublio.diff`
 
@@ -11,6 +11,9 @@ Bugs fixed:
 - `ublio_block_pwrite()`: `pres < u_blocksize(ufh)` compares a signed -1 with a
   `size_t`, so a failed read of an edge block goes unnoticed and garbage is
   written around the caller's data.
+- If the device size is not a multiple of the block size, the last, short block
+  cannot be read or written. exfat-fuse then fails with EIO at the end of the
+  volume.
 
 Improvement: a partial write to an uncached block no longer reads the block at
 once. The written range is tracked, and the block is read only if a write leaves
@@ -32,11 +35,22 @@ link), 4 GiB file, `dd bs=1m conv=fsync`, reads after a remount, two rounds:
 ntfs-3g, 256 MiB written to a file-backed md(4) image: device reads drop from
 256 MB to 0 (throughput not measured).
 
-Testing: `ublio_fuzz.c` compares ublio with a flat memory model. The original
-fails 379 of 1501 seeds without I/O errors; the patched version fails none, also
-with injected I/O errors. poudriere testport passes on 16.0-CURRENT amd64;
-exfat, exfat-utils, ntfs and hfsfuse build. Not tested: power loss or unplugging
-during a write, hfsfuse at run time.
+The benchmark predates the short last block fix, which does not change the I/O
+pattern of this test.
+
+Testing: `ublio_fuzz.c` compares ublio with a flat memory model.
+
+| fuzz seeds failing (of 1501)        | original | patched |
+|-------------------------------------|----------|---------|
+| device size a multiple of the block | 396      | 0       |
+| any device size                     | 1391     | 0       |
+
+The patched version also passes with injected I/O errors. exFAT images of
+100, 100.5 and 100.625 MiB filled to the end read back identical with 256 KiB
+and 1 MiB blocks. poudriere testport passes on 16.0-CURRENT amd64; exfat,
+exfat-utils, ntfs and hfsfuse build (checked before the short last block fix,
+which does not change the API). Not tested: power loss or unplugging during a
+write, hfsfuse at run time.
 
 # PR 2: filesystems/exfat (maintainer: samm@)
 
@@ -46,7 +60,10 @@ during a write, hfsfuse at run time.
 
 I/O to the device is issued one block at a time, so the fixed cost per command
 limits throughput with 256 KiB blocks. The cache grows from 16 MiB to 64 MiB
-per mount. Independent of PR 1, but most of the write gain needs it.
+per mount.
+
+**Must be committed after PR 1:** with the current libublio, volumes whose size
+is a multiple of 256 KiB but not of 1 MiB would get I/O errors at their end.
 
 Same benchmark:
 
