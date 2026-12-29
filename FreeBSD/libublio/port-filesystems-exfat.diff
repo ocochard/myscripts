@@ -1,0 +1,30 @@
+diff --git a/filesystems/exfat/Makefile b/filesystems/exfat/Makefile
+index ab04586..dee1cb6 100644
+--- a/filesystems/exfat/Makefile
++++ b/filesystems/exfat/Makefile
+@@ -1,7 +1,7 @@
+ PORTNAME=	exfat
+ DISTVERSIONPREFIX=	v
+ DISTVERSION=	1.4.0
+-PORTREVISION=	2
++PORTREVISION=	3
+ CATEGORIES=	filesystems
+ PKGNAMEPREFIX=	fusefs-
+ 
+diff --git a/filesystems/exfat/files/patch-libexfat_io.c b/filesystems/exfat/files/patch-libexfat_io.c
+new file mode 100644
+index 0000000..38dd8d2
+--- /dev/null
++++ b/filesystems/exfat/files/patch-libexfat_io.c
+@@ -0,0 +1,11 @@
++--- libexfat/io.c.orig	2026-12-29 18:40:34 UTC
+++++ libexfat/io.c
++@@ -265,7 +265,7 @@ struct exfat_dev* exfat_open(const char* spec, enum ex
++ 
++ #ifdef USE_UBLIO
++ 	memset(&up, 0, sizeof(struct ublio_param));
++-	up.up_blocksize = 256 * 1024;
+++	up.up_blocksize = 1024 * 1024;
++ 	up.up_items = 64;
++ 	up.up_grace = 32;
++ 	up.up_priv = &dev->fd;

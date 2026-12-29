@@ -1,0 +1,23 @@
+--- ublio.c.orig
++++ ublio.c
+@@ -539,8 +539,10 @@
+ 				PUSH_IOV(xf, u_blocksize(ufh), BLK_FRAG);
+ 				ASSERT(ufh->uf_iovs->iov_base == ufh->uf_fragments);
+ 				bot += u_blocksize(ufh);
+-				xf  += u_blocksize(ufh);
+ 			}
++			/* the first half may be in use for the lower edge */
++			if (i > 0 && ufh->uf_iometa[0] == BLK_FRAG)
++				xf += u_blocksize(ufh);
+ 
+ 			if (curr_off == boff + count)
+ 				top = FLOOR(top);
+@@ -728,7 +730,7 @@
+ 	/* read data on edges if necessary */
+ 
+ #define RETURN_ON_SHORT_READ		\
+-	if (pres < u_blocksize(ufh)) {	\
++	if (pres < (ssize_t)u_blocksize(ufh)) {	\
+ 		MARK_SHORT(ufh);	\
+ 		return MIN(pres, 0);	\
+ 	}

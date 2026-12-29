@@ -1,0 +1,247 @@
+diff --git a/devel/libublio/Makefile b/devel/libublio/Makefile
+index 8ba2392..8d71261 100644
+--- a/devel/libublio/Makefile
++++ b/devel/libublio/Makefile
+@@ -1,6 +1,6 @@
+ PORTNAME=	libublio
+ PORTVERSION=	20070103
+-PORTREVISION=	3
++PORTREVISION=	4
+ CATEGORIES=	devel
+ MASTER_SITES=	LOCAL/mandree
+ 
+diff --git a/devel/libublio/files/patch-ublio.c b/devel/libublio/files/patch-ublio.c
+new file mode 100644
+index 0000000..9297a32
+--- /dev/null
++++ b/devel/libublio/files/patch-ublio.c
+@@ -0,0 +1,229 @@
++--- ublio.c.orig	2026-12-29 18:40:59 UTC
+++++ ublio.c
++@@ -78,6 +78,13 @@ struct ublio_cache {
++ 	RB_ENTRY(ublio_cache) uc_rnode;
++ 	RB_ENTRY(ublio_cache) uc_cnode;
++ 	LIST_ENTRY(ublio_cache) uc_dirty_link;
+++	/*
+++	 * Bytes [uc_lo, uc_hi) of a block which has been written only partly:
+++	 * the rest of uc_buf is garbage. Not empty only if the entry is dirty
+++	 * and not valid.
+++	 */
+++	size_t uc_lo;
+++	size_t uc_hi;
++ 	uint8_t uc_dirty:1;
++ 	uint8_t uc_valid:1;
++ };
++@@ -151,7 +158,8 @@ ublio_open(struct ublio_param *up)
++ 	int cachesize    = up->up_items * sizeof(struct ublio_cache);
++ 	int iovsize      = IOVITEMS(up) * sizeof(struct iovec);
++ 	int metasize     = IOVITEMS(up) * sizeof(*ufh->uf_iometa);
++-	int fragsize     = 2 * up->up_blocksize;
+++	/* two edge fragments, and scratch space for complete_cache() */
+++	int fragsize     = 3 * up->up_blocksize;
++ #if ONE_MALLOC
++ 	int cachebufsize = up->up_items * up->up_blocksize;
++ 	char *buf;
++@@ -199,6 +207,8 @@ ublio_open(struct ublio_param *up)
++ 		(ufh->uf_cache + i)->uc_idx = i;
++ 		(ufh->uf_cache + i)->uc_dirty = 0;
++ 		(ufh->uf_cache + i)->uc_valid = 1;
+++		(ufh->uf_cache + i)->uc_lo = 0;
+++		(ufh->uf_cache + i)->uc_hi = 0;
++ 		(ufh->uf_cache + i)->uc_buf =
++ 		  buf + cachesize + i * up->up_blocksize;
++ 		RB_INSERT(ublio_recycle_tree, &ufh->uf_rroot,
++@@ -385,20 +395,82 @@ static inline int
++ }
++ 
++ static inline int
+++is_partial(struct ublio_cache *ubc)
+++{
+++	return ubc->uc_hi > ubc->uc_lo;
+++}
+++
+++/*
+++ * Read the missing part of a partly written block. Returns the number of
+++ * usable bytes in the buffer, which is less than the blocksize (and the entry
+++ * is left partial) if the device ends within the block.
+++ */
+++static ssize_t
+++complete_cache(ublio_filehandle_t ufh, struct ublio_cache *ubc)
+++{
+++	char *scratch = ufh->uf_fragments + 2 * u_blocksize(ufh);
+++	ssize_t res;
+++
+++	res = u_pread(ufh, scratch, u_blocksize(ufh), ubc->uc_off);
+++	if (res == -1)
+++		return -1;
+++	if (res < (ssize_t)ubc->uc_hi) {
+++		errno = EIO;
+++		return -1;
+++	}
+++
+++	memcpy(ubc->uc_buf, scratch, ubc->uc_lo);
+++	memcpy(ubc->uc_buf + ubc->uc_hi, scratch + ubc->uc_hi,
+++	       res - ubc->uc_hi);
+++	if (res == (ssize_t)u_blocksize(ufh)) {
+++		ubc->uc_lo = ubc->uc_hi = 0;
+++		ubc->uc_valid = 1;
+++	}
+++
+++	return res;
+++}
+++
+++static ssize_t
++ sync_cache(ublio_filehandle_t ufh, struct ublio_cache *ubc)
++ {
+++	size_t bot = 0, len = u_blocksize(ufh);
++ 	ssize_t res;
++ 
++ 	if (! ubc->uc_dirty)
++ 		return 0;
++-	res = u_pwrite(ufh, ubc->uc_buf, ufh->uf_p.up_blocksize,
++-	                 ubc->uc_off);
++-	if (res >= 0)
+++	if (is_partial(ubc)) {
+++		res = complete_cache(ufh, ubc);
+++		if (res == -1) {
+++			/*
+++			 * The rest of the block is unreadable, this must not
+++			 * prevent the written part from getting out.
+++			 */
+++			bot = ubc->uc_lo;
+++			len = ubc->uc_hi - ubc->uc_lo;
+++		} else
+++			len = res;
+++	}
+++	res = u_pwrite(ufh, ubc->uc_buf + bot, len, ubc->uc_off + bot);
+++	if (res >= 0) {
++ 		adj_dirty(ufh, ubc, 0);
+++		ubc->uc_lo = ubc->uc_hi = 0;
+++	}
++ 	return res;
++ }
++ 
+++/*
+++ * Turn a partly written entry into an ordinary one: either valid, or (at the
+++ * end of the device) clean and invalid.
+++ */
+++static int
+++settle_cache(ublio_filehandle_t ufh, struct ublio_cache *ubc)
+++{
+++	if (complete_cache(ufh, ubc) == (ssize_t)u_blocksize(ufh))
+++		return 0;
+++	return sync_cache(ufh, ubc) < 0 ? -1 : 0;
+++}
++ 
+++
++ #define MOD(x) ((x) % u_blocksize(ufh))
++ #define NEGMOD(x) MOD((u_blocksize(ufh) - MOD(x)))
++ #define FLOOR(x) ((x) - MOD(x))
++@@ -539,8 +611,10 @@ ublio_pio(ublio_filehandle_t ufh, void *buf, size_t co
++ 				PUSH_IOV(xf, u_blocksize(ufh), BLK_FRAG);
++ 				ASSERT(ufh->uf_iovs->iov_base == ufh->uf_fragments);
++ 				bot += u_blocksize(ufh);
++-				xf  += u_blocksize(ufh);
++ 			}
+++			/* the first half may be in use for the lower edge */
+++			if (i > 0 && ufh->uf_iometa[0] == BLK_FRAG)
+++				xf += u_blocksize(ufh);
++ 
++ 			if (curr_off == boff + count)
++ 				top = FLOOR(top);
++@@ -605,9 +679,17 @@ ublio_block_pread(ublio_filehandle_t ufh, ub_items_t i
++ ublio_block_pread(ublio_filehandle_t ufh, ub_items_t icnt, void *buf,
++                   size_t count, off_t off)
++ {
++-	ub_items_t i0 = 0, i1;
+++	ub_items_t i0, i1;
++ 	ssize_t res = 0, pres = -1, xpres = 0;
++ 
+++	/* the read below would overwrite the data of partly written entries */
+++	for (i0 = 0; i0 < icnt; i0++) {
+++		if (ufh->uf_iometa[i0] >= 0 && is_partial(CENTRY(i0)) &&
+++		    settle_cache(ufh, CENTRY(i0)) == -1)
+++			return -1;
+++	}
+++
+++	i0 = 0;
++ 	for (;;) {
++ 		ub_items_t i;
++ 		off_t xoff = -1;
++@@ -708,6 +790,20 @@ memcpy(buf + MAX(0, CENTRY(i)->uc_off - off),		\
++ }
++ 
++ /*
+++ * Prepare a cache entry for getting bytes [bot, top) of its block overwritten.
+++ * Reading the block is put off as long as the written part stays contiguous,
+++ * so that filling up a block with small sequential writes needs no read.
+++ */
+++static int
+++prepare_edge(ublio_filehandle_t ufh, struct ublio_cache *ubc, size_t bot,
+++             size_t top)
+++{
+++	if (! is_partial(ubc) || (bot <= ubc->uc_hi && top >= ubc->uc_lo))
+++		return 0;
+++	return settle_cache(ufh, ubc);
+++}
+++
+++/*
++  * Backend for writing
++  */
++ static ssize_t
++@@ -728,7 +824,7 @@ ublio_block_pwrite(ublio_filehandle_t ufh, ub_items_t 
++ 	/* read data on edges if necessary */
++ 
++ #define RETURN_ON_SHORT_READ		\
++-	if (pres < u_blocksize(ufh)) {	\
+++	if (pres < (ssize_t)u_blocksize(ufh)) {	\
++ 		MARK_SHORT(ufh);	\
++ 		return MIN(pres, 0);	\
++ 	}
++@@ -743,7 +839,11 @@ ublio_block_pwrite(ublio_filehandle_t ufh, ub_items_t 
++ 		       MIN(u_blocksize(ufh) - MOD(off), count));
++ 
++ 	}
++-	if (ufh->uf_iometa[0] >= 0 && ! CENTRY(0)->uc_valid &&
+++	if (ufh->uf_iometa[0] >= 0 && ! u_sync_io(ufh) &&
+++	    prepare_edge(ufh, CENTRY(0), MOD(off),
+++	                 MIN(MOD(off) + count, u_blocksize(ufh))) == -1)
+++		return -1;
+++	if (ufh->uf_iometa[0] >= 0 && u_sync_io(ufh) && ! CENTRY(0)->uc_valid &&
++ 	    (CENTRY(0)->uc_off < off ||
++ 	     off + count < CENTRY(0)->uc_off + u_blocksize(ufh))) {
++ 		ASSERT(ufh->uf_iovs->iov_base == CENTRY(0)->uc_buf);
++@@ -771,7 +871,11 @@ ublio_block_pwrite(ublio_filehandle_t ufh, ub_items_t 
++ 		       buf + count - MOD(off + count),
++ 		       MOD(off + count));
++ 	}
++-	if (ufh->uf_iometa[i] >= 0 && ! CENTRY(i)->uc_valid &&
+++	if (ufh->uf_iometa[i] >= 0 && ! u_sync_io(ufh) &&
+++	    prepare_edge(ufh, CENTRY(i), 0,
+++	                 u_blocksize(ufh) - NEGMOD(off + count)) == -1)
+++		return -1;
+++	if (ufh->uf_iometa[i] >= 0 && u_sync_io(ufh) && ! CENTRY(i)->uc_valid &&
++ 	    CENTRY(i)->uc_off + u_blocksize(ufh) > off + count) {
++ 		ASSERT(ufh->uf_iovs[i].iov_base == CENTRY(i)->uc_buf);
++ 		pres = u_preadv(ufh, ufh->uf_iovs + i, 1, CENTRY(i)->uc_off);
++@@ -912,6 +1016,20 @@ done_with_tailread:
++ 			memcpy(CENTRY(i)->uc_buf + fbot,
++ 			       buf + (CENTRY(i)->uc_off - off) + fbot,
++ 			       u_blocksize(ufh) - fbot - ftop);
+++			if (! CENTRY(i)->uc_valid && ! u_sync_io(ufh)) {
+++				size_t ftopoff = u_blocksize(ufh) - ftop;
+++
+++				if (is_partial(CENTRY(i))) {
+++					fbot = MIN(fbot, CENTRY(i)->uc_lo);
+++					ftopoff = MAX(ftopoff, CENTRY(i)->uc_hi);
+++				}
+++				if (fbot > 0 || ftopoff < u_blocksize(ufh)) {
+++					CENTRY(i)->uc_lo = fbot;
+++					CENTRY(i)->uc_hi = ftopoff;
+++					continue;
+++				}
+++				CENTRY(i)->uc_lo = CENTRY(i)->uc_hi = 0;
+++			}
++ 			CENTRY(i)->uc_valid = 1;
++ 		}
++ 	}
